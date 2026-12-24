@@ -3,8 +3,6 @@ package dev.blakestickeraudio.model
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TimelineTest {
@@ -50,19 +48,6 @@ class TimelineTest {
         assertEquals(500_000, Timeline.contentUs(clip().copy(cuts = listOf(TimeRange(0, 500_000)))))
         assertEquals(500_000, Timeline.contentUs(clip().copy(cuts = listOf(TimeRange(500_000, 2_000_000)))))
         assertEquals(0, Timeline.contentUs(clip().copy(cuts = listOf(TimeRange(0, 1_000_000)))))
-    }
-
-    @Test fun `splitting keeps the total length and the order`() {
-        val (a, b) = assertNotNull(Timeline.split(clip().copy(speed = 2f), 100_000, "new"))
-        assertEquals(500_000, Timeline.lengthUs(a) + Timeline.lengthUs(b))
-        assertEquals(200_000, a.outUs)
-        assertEquals("new", b.id)
-
-        val reversed = clip().copy(reversed = true)
-        val (first, second) = assertNotNull(Timeline.split(reversed, 300_000, "new"))
-        assertEquals(Timeline.sourceTimeAt(reversed, 0), Timeline.sourceTimeAt(first, 0))
-        assertEquals(Timeline.sourceTimeAt(reversed, 999_999), Timeline.sourceTimeAt(second, Timeline.lengthUs(second) - 1))
-        assertNull(Timeline.split(clip(), 10, "new"))
     }
 
     @Test fun `the track moves from clip to clip and loops`() {

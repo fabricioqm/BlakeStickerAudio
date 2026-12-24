@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -64,6 +65,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import dev.blakestickeraudio.Incoming
 import dev.blakestickeraudio.data.AppSettings
 import dev.blakestickeraudio.design.ProgressOverlay
@@ -93,6 +95,9 @@ private enum class Tab(val route: String, val label: String, val icon: ImageVect
 /** Files chosen in the gallery travel back to the editor under this key. */
 private const val PICKED = "picked"
 private const val PICKED_FOR = "picked_for"
+
+/** The gallery, with the pack for the new sticker when it is opened from one. */
+private const val PICK = "pick/{purpose}?pack={pack}"
 
 @Composable
 fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
@@ -173,11 +178,11 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
                     )
                 }
                 composable(Tab.SETTINGS.route) { SettingsScreen(message) }
-                composable("pick/{purpose}") { entry ->
+                composable(PICK, listOf(navArgument("pack") { nullable = true })) { entry ->
                     val purpose = ImportPurpose.valueOf(entry.arguments?.getString("purpose") ?: ImportPurpose.ANY.name)
                     ImportScreen(
                         purpose, settings.galleryColumns,
-                        onOpenProject = { id -> navigation.navigate("editor/$id") { popUpTo("pick/{purpose}") { inclusive = true } } },
+                        onOpenProject = { id -> navigation.navigate("editor/$id") { popUpTo(PICK) { inclusive = true } } },
                         onPicked = { picks ->
                             navigation.previousBackStackEntry?.savedStateHandle?.let {
                                 it[PICKED_FOR] = purpose.name
@@ -185,11 +190,12 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
                             }
                             navigation.popBackStack()
                         },
-                        onMessage = message, onBack = { navigation.popBackStack() },
+                        onMessage = message, onBack = { navigation.popBackStack() }, packId = entry.arguments?.getString("pack"),
                     )
                 }
                 composable("pack/{id}") { entry ->
-                    PackScreen(entry.arguments?.getString("id").orEmpty(), onBack = { navigation.popBackStack() }, openEditor, message)
+                    val id = entry.arguments?.getString("id").orEmpty()
+                    PackScreen(id, onBack = { navigation.popBackStack() }, onCreate = { navigation.navigate("pick/${ImportPurpose.ANY}?pack=$id") }, openEditor, message)
                 }
                 composable("editor/{id}") { entry ->
                     val picked by entry.savedStateHandle.getStateFlow<String?>(PICKED, null).collectAsStateWithLifecycle()
@@ -215,7 +221,14 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
                 BottomBar(tab ?: Tab.LIBRARY) { navigation.toTab(it) }
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp)) {
+        // Messages never cover the controls of the screen: the editor has them at the bottom, and the library, "Crear sticker".
+        val place = when (route) {
+            "editor/{id}" -> Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
+            Tab.LIBRARY.route -> Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 146.dp)
+            "pack/{id}" -> Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)
+            else -> Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 84.dp)
+        }
+        SnackbarHost(snackbar, place) {
             Snackbar(it, shape = MaterialTheme.shapes.medium, containerColor = Studio.SurfaceHighest, contentColor = Studio.Text)
         }
         if (opening) ProgressOverlay("Importando", -1f, Modifier.fillMaxSize())

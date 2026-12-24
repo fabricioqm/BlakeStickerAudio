@@ -27,6 +27,7 @@ dependencies {
     // Runs the background removal model on the phone, without any connection.
     implementation(libs.onnxruntime)
 
+    testImplementation(libs.kotlin.test)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.kotlin.test)

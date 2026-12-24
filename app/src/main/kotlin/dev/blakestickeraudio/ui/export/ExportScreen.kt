@@ -127,7 +127,7 @@ private val ExportTarget.limits get() = when (this) {
     ExportTarget.STATIC_STICKER -> listOf("512 × 512", "Hasta 100 KB")
     ExportTarget.ANIMATED_STICKER -> listOf("512 × 512", "Hasta 500 KB", "Hasta 10 s", "Sonido: 256 KB, 10 s")
     ExportTarget.VIDEO -> listOf("H.264 y AAC", "Hasta 60 s", "Sin transparencia")
-    ExportTarget.PROJECT -> listOf("Originales intactos", "Todas las pistas")
+    ExportTarget.PROJECT -> listOf("Originales intactos", "Con sus sonidos")
 }
 
 @Composable
@@ -148,7 +148,7 @@ fun ExportScreen(id: String, onBack: () -> Unit, onOpenPack: (String) -> Unit, o
             when (val result = model.result) {
                 null -> Settings(model, project, onBack)
                 is ExportResult.OfSticker -> StickerResult(model, project, result, onSaved = { pack ->
-                    onMessage("Guardado en la biblioteca")
+                    onMessage(if (pack != null) "Guardado en el paquete" else "Guardado en la biblioteca")
                     if (pack != null) onOpenPack(pack) else onFinished()
                 })
                 is ExportResult.OfVideo -> VideoResult(model, project, result)
@@ -303,11 +303,14 @@ private fun StickerResult(model: ExportViewModel, project: StickerProject, resul
     val packs by context.graph.library.packs.collectAsStateWithLifecycle(emptyList())
     val image = result.image
     val existing = model.existing
-    var name by rememberSaveable { mutableStateOf(existing?.name ?: project.name) }
     var emojis by rememberSaveable { mutableStateOf(existing?.emojis.orEmpty()) }
     var replace by rememberSaveable { mutableStateOf(existing != null) }
-    var pack by rememberSaveable { mutableStateOf<String?>(null) }
+    // A sticker that already exists stays in its packs: there is nothing to choose.
+    var pack by rememberSaveable { mutableStateOf(project.packId.takeIf { existing == null }) }
     var newPack by rememberSaveable { mutableStateOf<String?>(null) }
+    val chosen = packs.firstOrNull { it.pack.id == pack }?.pack
+    // Stickers are named after their pack. It can be changed later, in the details of the sticker.
+    val name = newPack?.trim()?.ifEmpty { null } ?: chosen?.name ?: existing?.name ?: project.name
     val valid = result.problems.isEmpty()
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -339,12 +342,11 @@ private fun StickerResult(model: ExportViewModel, project: StickerProject, resul
                 }, Modifier.fillMaxWidth(), Icons.Rounded.AutoAwesome)
             } else {
                 SectionTitle("Guardar en la biblioteca", Modifier.padding(top = 0.dp))
-                OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth(), label = { Text("Nombre") }, singleLine = true, shape = MaterialTheme.shapes.medium)
                 if (existing != null) SwitchRow("Reemplazar «${existing.name}»", replace, { replace = it }, detail = "Se actualiza en todos los paquetes donde está")
                 Text("Paquete", style = MaterialTheme.typography.titleSmall, color = Studio.TextSoft)
-                ChoiceRow(listOf<String?>(null) + packs.map { it.pack.id } + NEW, if (newPack != null) NEW else pack, { option ->
+                ChoiceRow(listOf<String?>(null) + packs.map { it.pack.id } + NEW, if (newPack != null) NEW else chosen?.id, { option ->
                     when (option) {
-                        null -> "Ninguno por ahora"
+                        null -> if (existing != null && replace && packs.any { pack -> pack.stickers.any { it.id == existing.id } }) "Sin cambios" else "Ninguno por ahora"
                         NEW -> "Paquete nuevo"
                         else -> packs.first { it.pack.id == option }.pack.name
                     }
@@ -357,6 +359,7 @@ private fun StickerResult(model: ExportViewModel, project: StickerProject, resul
                     LaunchedEffect(Unit) { focus.requestFocus() }
                     OutlinedTextField(text, { newPack = it.take(80) }, Modifier.fillMaxWidth().focusRequester(focus), label = { Text("Nombre del paquete") }, singleLine = true, shape = MaterialTheme.shapes.medium)
                 }
+                Hint("Se llamará «$name»", icon = Icons.Rounded.Info)
                 Text("Emojis, hasta 3. WhatsApp los usa para encontrar el sticker", style = MaterialTheme.typography.titleSmall, color = Studio.TextSoft)
                 EmojiPicker(emojis) { emojis = it }
             }
@@ -364,7 +367,7 @@ private fun StickerResult(model: ExportViewModel, project: StickerProject, resul
         }
         Row(Modifier.fillMaxWidth().background(Studio.Surface).navigationBarsPadding().padding(Studio.Edge), Arrangement.spacedBy(10.dp)) {
             SoftButton("Compartir", { share(context, result.imageFile, "$name.webp", "image/webp") }, Modifier.weight(1f), Icons.Rounded.IosShare)
-            MainButton("Guardar", { model.saveSticker(name, emojis, replace, pack, newPack, onSaved) }, Modifier.weight(1.3f), Icons.Rounded.SaveAlt, enabled = valid && newPack?.isBlank() != true)
+            MainButton("Guardar", { model.saveSticker(name, emojis, replace, chosen?.id, newPack, onSaved) }, Modifier.weight(1.3f), Icons.Rounded.SaveAlt, enabled = valid && newPack?.isBlank() != true)
         }
     }
 }

@@ -22,9 +22,11 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
@@ -81,10 +83,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class PackDialog { MENU, RENAME, PUBLISHER, DELETE, COVER, ADD }
+private enum class PackDialog { MENU, RENAME, PUBLISHER, DELETE, COVER, ADD, FROM_LIBRARY }
 
 @Composable
-fun PackScreen(id: String, onBack: () -> Unit, onOpenProject: (String) -> Unit, onMessage: (String) -> Unit) {
+fun PackScreen(id: String, onBack: () -> Unit, onCreate: () -> Unit, onOpenProject: (String) -> Unit, onMessage: (String) -> Unit) {
     val model = graphViewModel("pack-$id") { graph, _ -> LibraryViewModel(graph) }
     val context = LocalContext.current
     val library = context.graph.library
@@ -102,6 +104,8 @@ fun PackScreen(id: String, onBack: () -> Unit, onOpenProject: (String) -> Unit, 
         }
         return
     }
+
+    val candidates = state.stickers.filter { candidate -> pack.stickers.none { it.id == candidate.id } }
 
     fun export(then: (File) -> Unit) = scope.launch {
         dialog = null
@@ -140,7 +144,7 @@ fun PackScreen(id: String, onBack: () -> Unit, onOpenProject: (String) -> Unit, 
                 Box(
                     Modifier.aspectRatio(1f).clip(MaterialTheme.shapes.medium).background(Studio.SurfaceHigh)
                         .then(Modifier), Alignment.Center,
-                ) { RoundAction(Icons.Rounded.Add, "Añadir stickers", { dialog = PackDialog.ADD }, Modifier.fillMaxSize(), tint = Studio.VioletBright) }
+                ) { RoundAction(Icons.Rounded.Add, "Añadir stickers", { if (candidates.isEmpty()) onCreate() else dialog = PackDialog.ADD }, Modifier.fillMaxSize(), tint = Studio.VioletBright) }
             }
         }
     }
@@ -176,9 +180,11 @@ fun PackScreen(id: String, onBack: () -> Unit, onOpenProject: (String) -> Unit, 
             onConfirm = { dialog = null; model.deletePack(id, onBack) },
         )
         PackDialog.COVER -> StickerChooser("Elige la portada", pack.stickers, false, { dialog = null }) { model.setCover(id, it.first()); dialog = null }
-        PackDialog.ADD -> StickerChooser(
-            "Añadir stickers", state.stickers.filter { candidate -> pack.stickers.none { it.id == candidate.id } }, true, { dialog = null },
-        ) { model.addToPack(id, it); dialog = null }
+        PackDialog.ADD -> Sheet({ dialog = null }, "Añadir al paquete") {
+            ActionRow(Icons.Rounded.AddPhotoAlternate, "Foto, GIF o video", { dialog = null; onCreate() }, detail = "Crea un sticker nuevo y lo guarda aquí")
+            ActionRow(Icons.Rounded.EmojiEmotions, "Stickers de la biblioteca", { dialog = PackDialog.FROM_LIBRARY }, detail = "Los que ya tienes creados")
+        }
+        PackDialog.FROM_LIBRARY -> StickerChooser("Añadir stickers", candidates, true, { dialog = null }) { model.addToPack(id, it); dialog = null }
         null -> Unit
     }
 }

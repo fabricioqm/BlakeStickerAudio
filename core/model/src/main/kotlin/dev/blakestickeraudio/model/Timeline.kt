@@ -74,19 +74,13 @@ object Timeline {
 
     fun isCut(cuts: List<TimeRange>, sourceUs: Long): Boolean = cuts.any { sourceUs >= it.startUs && sourceUs < it.endUs }
 
-    /** Splits a clip in two at [localUs], or returns null if either half would be too short. */
-    fun split(clip: VisualClip, localUs: Long, newId: String): Pair<VisualClip, VisualClip>? {
-        val length = lengthUs(clip)
-        if (localUs < StickerProject.MIN_CLIP_US || length - localUs < StickerProject.MIN_CLIP_US) return null
-        val at = sourceTimeAt(clip, localUs)
-        val before = clip.copy(outUs = at)
-        val after = clip.copy(inUs = at)
-        return if (clip.reversed) {
-            // Played backwards, the end of the source comes first.
-            after to before.copy(id = newId)
-        } else {
-            before to after.copy(id = newId)
-        }
+    /** Moment of the clip at which an instant of its source is shown; the nearest one if it is not part of the clip. */
+    fun localTimeAt(clip: VisualClip, sourceUs: Long): Long {
+        val segments = keptSegments(clip)
+        val total = segments.sumOf { it.lengthUs }
+        var offset = segments.sumOf { (min(sourceUs, it.endUs) - it.startUs).coerceAtLeast(0) }.coerceIn(0, max(0, total - 1))
+        if (clip.reversed) offset = total - 1 - offset
+        return (offset / clip.speed.toDouble()).toLong()
     }
 
     // ---- Whole project ---------------------------------------------------------------------------------------------

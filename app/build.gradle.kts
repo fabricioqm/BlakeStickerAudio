@@ -49,8 +49,11 @@ abstract class VerifyOfflineTask : DefaultTask() {
             "firebase", "play-services", "com.google.android.gms", "crashlytics", "analytics",
             "sentry", "bugsnag", "mixpanel", "amplitude", "facebook", "appsflyer", "admob",
         )
+        val forbiddenComponents = listOf("telemetry", "analytics", "crashlytics", "firebase")
         val manifestText = manifest.get().asFile.readText()
         val problems = forbiddenPermissions.filter { "android:name=\"$it\"" in manifestText }.map { "Permiso prohibido: $it" } +
+            Regex("<(?:provider|service|receiver|activity)\\s[^>]*?android:name=\"([^\"]+)\"").findAll(manifestText).map { it.groupValues[1] }
+                .filter { name -> forbiddenComponents.any { it in name.lowercase() } }.map { "Componente prohibido: $it" } +
             dependencies.get().filter { dep -> forbiddenLibraries.any { dep.lowercase().contains(it) } }.map { "Librería prohibida: $it" }
         if (problems.isNotEmpty()) throw GradleException("La app debe ser 100 % local.\n" + problems.joinToString("\n"))
         report.get().asFile.writeText("OK: sin permisos de red y ${dependencies.get().size} dependencias revisadas.\n")
@@ -119,6 +122,8 @@ android {
     sourceSets.getByName("main").assets.directories.add(rootProject.file("licenses").path)
 
     androidResources {
+        // The models are read straight from the installed app, without unpacking them first.
+        noCompress += "onnx"
         // The UI is written in Spanish: drop the translations bundled by libraries.
         localeFilters += listOf("es")
     }

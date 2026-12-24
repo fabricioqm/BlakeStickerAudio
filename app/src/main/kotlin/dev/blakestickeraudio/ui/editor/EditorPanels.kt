@@ -73,10 +73,12 @@ import dev.blakestickeraudio.design.Waveform
 import dev.blakestickeraudio.media.Layout
 import dev.blakestickeraudio.media.Shapes
 import dev.blakestickeraudio.media.StickerFonts
-import dev.blakestickeraudio.model.AudioOrigin
 import dev.blakestickeraudio.model.CanvasAspect
 import dev.blakestickeraudio.model.ColorAdjust
 import dev.blakestickeraudio.model.DrawingLayer
+import dev.blakestickeraudio.model.FadeSide
+import dev.blakestickeraudio.model.FadeSpec
+import dev.blakestickeraudio.model.ImageLayer
 import dev.blakestickeraudio.model.LoopMode
 import dev.blakestickeraudio.model.Motion
 import dev.blakestickeraudio.model.ShapeKind
@@ -87,8 +89,10 @@ import dev.blakestickeraudio.model.StickerProject
 import dev.blakestickeraudio.model.TextLayer
 import dev.blakestickeraudio.model.Transform
 import dev.blakestickeraudio.model.WhatsAppRules
+import dev.blakestickeraudio.model.clipOf
 import dev.blakestickeraudio.model.withMotion
 import dev.blakestickeraudio.model.withOpacity
+import dev.blakestickeraudio.model.withOutline
 import dev.blakestickeraudio.ui.Spanish
 import dev.blakestickeraudio.ui.preciseTime
 import kotlinx.coroutines.delay
@@ -142,6 +146,7 @@ private val EditorPanel.title: String
         EditorPanel.SPEED -> "Velocidad"
         EditorPanel.VOLUME -> "Volumen"
         EditorPanel.COLOR -> "Ajustes de imagen"
+        EditorPanel.FADE -> "Desvanecer"
         EditorPanel.MOTION -> "Movimiento"
         EditorPanel.DURATION -> "Duración"
         EditorPanel.RECORD -> "Grabar"
@@ -187,6 +192,11 @@ fun PanelHost(model: EditorViewModel, panel: EditorPanel, drawing: DrawingState?
                 EditorPanel.SPEED -> SpeedSettings(model, project, chosen)
                 EditorPanel.VOLUME -> (chosen as? Selection.Sound)?.let { VolumeSettings(model, it) }
                 EditorPanel.COLOR -> (chosen as? Selection.Clip)?.let { ColorSettings(model, it) }
+                EditorPanel.FADE -> when (chosen) {
+                    is Selection.Clip -> FadeSettings(model, chosen.clip.id, chosen.clip.fade)
+                    is Selection.Element -> (chosen.layer as? ImageLayer)?.let { FadeSettings(model, it.id, it.fade) }
+                    else -> Unit
+                }
                 EditorPanel.MOTION -> (chosen as? Selection.Element)?.let { element ->
                     ChoiceRow(Motion.entries, element.layer.motion, { it.label }, { motion -> model.updateLayer(element.layer.id) { it.withMotion(motion) } })
                     Hint("Pulsa reproducir para verlo. El movimiento encaja con la duración para que el bucle no dé saltos.")
@@ -197,6 +207,8 @@ fun PanelHost(model: EditorViewModel, panel: EditorPanel, drawing: DrawingState?
         }
     }
 }
+
+private fun speedText(speed: Float) = String.format(Spanish, "%.2f", speed).trimEnd('0').trimEnd('.', ',') + "×"
 
 private fun percent(value: Float) = "${(value * 100).roundToInt()} %"
 
@@ -321,9 +333,9 @@ private fun EditorViewModel.addDrawing(drawing: DrawingState) {
 @Composable
 private fun OutlineSettings(model: EditorViewModel, project: StickerProject) {
     val outline = project.outline
-    SwitchRow("Contorno alrededor del sticker", outline.enabled, { on -> model.edit { it.copy(outline = it.outline.copy(enabled = on)) } }, detail = "Sigue la forma de todo lo que no es transparente")
+    SwitchRow("Contorno alrededor del sticker", outline.enabled, { on -> model.edit { it.withOutline(it.outline.copy(enabled = on)) } }, detail = "Sigue la forma de todo lo que no es transparente")
     if (outline.enabled) {
-        ValueSlider("Grosor", outline.width, 2f..40f, { width -> model.edit("outline") { it.copy(outline = it.outline.copy(width = width)) } }, onDone = model::endGesture)
+        ValueSlider("Grosor", outline.width, 2f..40f, { width -> model.edit("outline") { it.withOutline(it.outline.copy(width = width)) } }, onDone = model::endGesture)
         ColorRow(outline.color, { color -> if (color != null) model.edit { it.copy(outline = it.outline.copy(color = color)) } })
     }
 }
@@ -397,10 +409,8 @@ private fun SpeedSettings(model: EditorViewModel, project: StickerProject, chose
     )
     if (chosen is Selection.Sound) {
         Hint("Más rápido suena más agudo y más lento, más grave.")
-    } else {
-        // Tracks are independent: matching the sound is offered, never done silently.
-        val sound = project.audio.firstOrNull { it.origin == AudioOrigin.EXTRACTED && it.sourceId == (chosen as Selection.Clip).clip.sourceId && it.speed != speed }
-        if (sound != null) SoftButton("Aplicar también a su sonido", { model.updateAudio(sound.id) { it.copy(speed = speed) } }, compact = true)
+    } else if (project.audio.any { project.clipOf(it)?.id == id }) {
+        Hint("Su sonido cambia con él: más rápido suena más agudo y más lento, más grave.")
     }
 }
 
@@ -420,6 +430,22 @@ private fun VolumeSettings(model: EditorViewModel, chosen: Selection.Sound) {
         "Desvanecimiento", clip.fadeOutUs.toFloat(), 0f..longest, { value -> model.updateAudio(clip.id, "fade-out") { it.copy(fadeOutUs = value.toLong()) } },
         text = "${preciseTime(clip.fadeOutUs)} s", color = Studio.Sound, onDone = model::endGesture,
     )
+}
+
+private val FadeSide.label: String
+    get() = when (this) {
+        FadeSide.ALL -> "Todo el borde"
+        FadeSide.TOP -> "Arriba"
+        FadeSide.BOTTOM -> "Abajo"
+        FadeSide.LEFT -> "Izquierda"
+        FadeSide.RIGHT -> "Derecha"
+    }
+
+@Composable
+private fun FadeSettings(model: EditorViewModel, id: String, fade: FadeSpec) {
+    ValueSlider("Degradado", fade.amount, 0f..1f, { value -> model.fade(id, "fade") { it.copy(amount = value) } }, text = percent(fade.amount), onDone = model::endGesture)
+    // Choosing a side shows it at once, even if the bar was at zero.
+    ChoiceRow(FadeSide.entries, fade.side, { it.label }, { side -> model.fade(id) { FadeSpec(if (it.amount == 0f) 0.4f else it.amount, side) } })
 }
 
 @Composable

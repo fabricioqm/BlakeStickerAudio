@@ -19,17 +19,22 @@ import dev.blakestickeraudio.Graph
 import dev.blakestickeraudio.codec.Pcm
 import dev.blakestickeraudio.data.newId
 import dev.blakestickeraudio.media.BackgroundRemover
+import dev.blakestickeraudio.media.Cutout
 import dev.blakestickeraudio.media.FrameStore
 import dev.blakestickeraudio.media.Mask
 import dev.blakestickeraudio.media.Masks
+import dev.blakestickeraudio.media.NoSubjectException
 import dev.blakestickeraudio.media.PcmPlayer
 import dev.blakestickeraudio.media.ProjectAssets
 import dev.blakestickeraudio.media.ProjectRenderer
+import dev.blakestickeraudio.media.SourceThumbnails
 import dev.blakestickeraudio.media.StillImages
 import dev.blakestickeraudio.model.AudioClip
 import dev.blakestickeraudio.model.AudioOrigin
 import dev.blakestickeraudio.model.CropSpec
+import dev.blakestickeraudio.model.CutoutOptions
 import dev.blakestickeraudio.model.EditorState
+import dev.blakestickeraudio.model.FadeSpec
 import dev.blakestickeraudio.model.ImageLayer
 import dev.blakestickeraudio.model.Layer
 import dev.blakestickeraudio.model.MediaSource
@@ -41,8 +46,15 @@ import dev.blakestickeraudio.model.TimeRange
 import dev.blakestickeraudio.model.Timeline
 import dev.blakestickeraudio.model.Transform
 import dev.blakestickeraudio.model.VisualClip
+import dev.blakestickeraudio.model.clipOf
+import dev.blakestickeraudio.model.endingAt
+import dev.blakestickeraudio.model.lacksMasks
+import dev.blakestickeraudio.model.startingAt
+import dev.blakestickeraudio.model.withOutline
 import dev.blakestickeraudio.model.withId
+import dev.blakestickeraudio.model.withSoundsFollowing
 import dev.blakestickeraudio.model.withTransform
+import dev.blakestickeraudio.ui.Sharing
 import dev.blakestickeraudio.ui.importer.ImportPurpose
 import dev.blakestickeraudio.ui.importer.Picked
 import dev.blakestickeraudio.ui.readable
@@ -59,8 +71,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** What is selected in the editor. */
@@ -70,14 +84,13 @@ sealed interface Selection {
     data class Sound(val clip: AudioClip, val source: MediaSource) : Selection
 }
 
-enum class EditorPanel { STYLE, SHAPES, DRAW, OUTLINE, CANVAS, ANIMATION, POSITION, SPEED, VOLUME, COLOR, MOTION, DURATION, RECORD }
+enum class EditorPanel { STYLE, SHAPES, DRAW, OUTLINE, CANVAS, ANIMATION, POSITION, SPEED, VOLUME, COLOR, FADE, MOTION, DURATION, RECORD }
 
 /** Editors that take the whole screen. */
 sealed interface FullEditor {
     data class Crop(val id: String) : FullEditor
     data class Background(val id: String) : FullEditor
     data class Frames(val clipId: String) : FullEditor
-    data class Segment(val clipId: String) : FullEditor
 }
 
 class Busy(val title: String, val progress: Float, val cancel: (() -> Unit)?)
@@ -114,13 +127,18 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
     private val requestedThumbnails = HashSet<String>()
 
     /** Raised when new media is ready, so thumbnails that could not be read yet are tried again. */
-    private var prepared by mutableIntStateOf(0)
+    var prepared by mutableIntStateOf(0)
+        private set
 
     val workspace = graph.projects.workspace(id)
     private val renderThread = Executors.newSingleThreadExecutor { Thread(it, "preview-render") }.asCoroutineDispatcher()
     private val mediaThread = Executors.newSingleThreadExecutor { Thread(it, "preview-media") }.asCoroutineDispatcher()
     private val assets = ProjectAssets(context, workspace, exporting = false)
     private val renderer = ProjectRenderer(assets)
+
+    /** Reads the original videos: slower, but any instant of them, also outside the prepared part. */
+    private val originals = ProjectAssets(context, workspace, exporting = true)
+    private val originalsRenderer = ProjectRenderer(originals)
     private val requests = Channel<Unit>(Channel.CONFLATED)
     private val player = PcmPlayer()
 
@@ -224,7 +242,6 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
     fun add(picks: List<Picked>, purpose: ImportPurpose) = work("Copiando los originales") {
         val before = project ?: return@work
         val replacing = (selection as? Selection.Sound)?.clip
-        val at = if (purpose == ImportPurpose.AUDIO && playheadUs < totalUs - 50_000) playheadUs else 0
         val forSound = purpose == ImportPurpose.AUDIO || purpose == ImportPurpose.REPLACE_AUDIO
         if (forSound) {
             var next = before
@@ -235,7 +252,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
                     continue
                 }
                 val origin = if (source.kind == SourceKind.VIDEO) AudioOrigin.EXTRACTED else AudioOrigin.IMPORTED
-                var clip = graph.factory.sound(source, origin, at)
+                var clip = graph.factory.sound(source, origin)
                 if (purpose == ImportPurpose.REPLACE_AUDIO && replacing != null) {
                     // Takes the place of the previous sound, with its settings.
                     clip = clip.copy(startUs = replacing.startUs, volume = replacing.volume, fadeInUs = replacing.fadeInUs, fadeOutUs = replacing.fadeOutUs)
@@ -247,11 +264,10 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
             }
             commit(next)
         } else {
-            val added = graph.factory.add(before, picks, asLayer = purpose == ImportPurpose.LAYER && before.clips.isNotEmpty(), atUs = 0)
+            val added = graph.factory.add(before, picks, asLayer = purpose == ImportPurpose.LAYER && before.clips.isNotEmpty())
             commit(added.project)
             added.selectedId?.let { selectedId = it }
             added.failures.firstOrNull()?.let { messages.tryEmit(it) }
-            if (added.separatedAudio) messages.tryEmit("Video y audio en pistas separadas")
             if (purpose != ImportPurpose.LAYER) added.selectedId?.let { seek(Timeline.clipStartUs(added.project, it)) }
         }
         prepare()
@@ -265,7 +281,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
      */
     fun edit(key: Any? = null, change: (StickerProject) -> StickerProject) {
         val before = project ?: return
-        val after = change(before)
+        val after = change(before).withSoundsFollowing(before)
         if (after == before) return
         if (key == null || key != gesture) remember(before)
         gesture = key
@@ -309,7 +325,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         undoCount = undo.size
         redoCount = redo.size
         // Export settings and the created sticker are not part of what is being drawn.
-        apply(current, target.copy(export = current.export, editor = current.editor, stickerId = current.stickerId, name = current.name, sources = (current.sources + target.sources).distinctBy { it.id }))
+        apply(current, target.copy(export = current.export, editor = current.editor, stickerId = current.stickerId, packId = current.packId, name = current.name, sources = (current.sources + target.sources).distinctBy { it.id }))
         if (selection == null) selectedId = null
         viewModelScope.launch { prepare() }
     }
@@ -317,7 +333,6 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
     // How the project is being looked at: saved with it, but there is nothing to undo.
 
     fun setPreviewBackground(value: PreviewBackground) = look { it.copy(previewBackground = value) }
-    fun zoomTimeline(by: Float) = look { it.copy(pixelsPerSecond = (it.pixelsPerSecond * by).coerceIn(24f, 480f)) }
 
     private fun look(change: (EditorState) -> EditorState) {
         project = project?.let { it.copy(editor = change(it.editor)) }
@@ -339,6 +354,19 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
 
     fun updateAudio(id: String, key: Any? = null, change: (AudioClip) -> AudioClip) =
         edit(key) { p -> p.copy(audio = p.audio.map { if (it.id == id) change(it) else it }) }
+
+    fun fade(id: String, key: Any? = null, change: (FadeSpec) -> FadeSpec) = edit(key) { p ->
+        p.copy(
+            clips = p.clips.map { if (it.id == id) it.copy(fade = change(it.fade)) else it },
+            layers = p.layers.map { if (it.id == id && it is ImageLayer) it.copy(fade = change(it.fade)) else it },
+        )
+    }
+
+    /** Opens the settings of the border, with the classic white one already on. */
+    fun openOutline() {
+        if (project?.outline?.enabled == false) edit { it.withOutline(it.outline.copy(enabled = true)) }
+        panel = EditorPanel.OUTLINE
+    }
 
     /** Position, size and angle of a clip or layer. */
     fun transform(id: String, key: Any? = null, change: (Transform) -> Transform) = edit(key) { p ->
@@ -365,7 +393,9 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         when (val chosen = selection) {
             is Selection.Clip -> edit { p ->
                 val at = p.clips.indexOfFirst { it.id == chosen.clip.id }
-                p.copy(clips = p.clips.toMutableList().apply { add(at + 1, chosen.clip.copy(id = id)) })
+                val next = p.copy(clips = p.clips.toMutableList().apply { add(at + 1, chosen.clip.copy(id = id)) })
+                val sound = p.audio.firstOrNull { p.clipOf(it)?.id == chosen.clip.id } ?: return@edit next
+                next.copy(audio = next.audio + sound.copy(id = newId(), startUs = Timeline.clipStartUs(next, id)))
             }
             is Selection.Element -> edit { p ->
                 val moved = chosen.layer.transform.let { it.copy(cx = (it.cx + 0.05f).coerceAtMost(1f), cy = (it.cy + 0.05f).coerceAtMost(1f)) }
@@ -387,33 +417,6 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         }
     }
 
-    fun splitSelected() {
-        when (val chosen = selection) {
-            is Selection.Clip -> {
-                val p = project ?: return
-                val local = playheadUs % Timeline.cycleUs(p) - Timeline.clipStartUs(p, chosen.clip.id)
-                val parts = Timeline.split(chosen.clip, local, newId())
-                if (parts == null) {
-                    messages.tryEmit("Lleva el cursor al punto del clip donde quieras dividir")
-                    return
-                }
-                edit { it.copy(clips = it.clips.flatMap { clip -> if (clip.id == chosen.clip.id) listOf(parts.first, parts.second) else listOf(clip) }) }
-            }
-            is Selection.Sound -> {
-                val clip = chosen.clip
-                val local = playheadUs - clip.startUs
-                if (local < MIN_SOUND_US || clip.lengthUs - local < MIN_SOUND_US) {
-                    messages.tryEmit("Lleva el cursor al punto del sonido donde quieras dividir")
-                    return
-                }
-                val at = clip.inUs + (local * clip.speed.toDouble()).toLong()
-                val second = clip.copy(id = newId(), inUs = at, startUs = clip.startUs + local, fadeInUs = 0)
-                edit { p -> p.copy(audio = p.audio.flatMap { if (it.id == clip.id) listOf(clip.copy(outUs = at, fadeOutUs = 0), second) else listOf(it) }) }
-            }
-            else -> Unit
-        }
-    }
-
     /** Changes the order of a clip in time, or of a layer in depth. */
     fun moveSelected(by: Int) {
         val id = selectedId ?: return
@@ -429,21 +432,98 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         return toMutableList().apply { add(to, removeAt(from)) }
     }
 
-    /** Puts the sound of a video on its own track. */
-    fun extractAudio(clip: VisualClip, source: MediaSource) = work("Extrayendo el sonido") {
+    /** Brings back the sound of a video, for example after deleting it. */
+    fun addSoundOf(clip: VisualClip, source: MediaSource) = work("Añadiendo el sonido") {
         val p = project ?: return@work
         val sound = graph.factory.extracted(source, clip, Timeline.clipStartUs(p, clip.id))
         commit(p.copy(audio = p.audio + sound))
         selectedId = sound.id
         prepare()
-        messages.tryEmit("Sonido en su propia pista")
     }
 
-    /** Prepares another part of a video; the original is complete in the project. */
-    fun changeSegment(clipId: String, fromUs: Long, toUs: Long) = work("Preparando el tramo") {
-        updateClip(clipId) { it.copy(windowInUs = fromUs, windowOutUs = toUs, inUs = fromUs, outUs = toUs, cuts = emptyList(), frameMasksFile = null) }
-        prepare()
+    // ---- Choosing the part of a video or sound ---------------------------------------------------------------------
+
+    /** The clip that the tools are for: the selected one or, if there is none, the one on screen. */
+    val shownClip: Selection.Clip?
+        get() {
+            (selection as? Selection.Clip)?.let { return it }
+            val p = project ?: return null
+            val clip = Timeline.locate(p, if (isAnimated) playheadUs else 0)?.clip ?: return null
+            return p.source(clip.sourceId)?.let { Selection.Clip(clip, it) }
+        }
+
+    /** While an end is dragged, the exact frame at that end is shown, not the one that the frame rate would choose. */
+    @Volatile private var choosing = false
+
+    /** Moves one end of the part of a video that is used, showing the frame that stays at that end. */
+    fun chooseRange(id: String, start: Boolean, timeUs: Long) {
+        if (playing) pause()
+        choosing = true
+        updateClip(id, "range-$id") { clip ->
+            val source = project?.source(clip.sourceId) ?: return@updateClip clip
+            if (start) clip.startingAt(timeUs, source) else clip.endingAt(timeUs, source)
+        }
+        val p = project ?: return
+        val clip = p.clips.firstOrNull { it.id == id } ?: return
+        playheadUs = Timeline.clipStartUs(p, id) + Timeline.localTimeAt(clip, if (start) clip.inUs else clip.outUs - 1)
+        requestFrame()
     }
+
+    /** The finger was lifted: gets ready what the new part needs, if it was not. */
+    fun rangeChosen() {
+        endGesture()
+        choosing = false
+        requestFrame()
+        val p = project ?: return
+        val ready = p.clips.all { clip -> p.source(clip.sourceId)?.let { it.kind == SourceKind.IMAGE || isPrepared(it, clip) } ?: true }
+        if (ready && p.clips.none { it.lacksMasks }) {
+            viewModelScope.launch(renderThread) { originals.close() }
+            return
+        }
+        work("Preparando esa parte") {
+            if (!ready) prepare()
+            withContext(renderThread) { originals.close() }
+            for (id in project?.clips.orEmpty().filter { it.lacksMasks }.map { it.id }) completeMasks(id)
+        }
+    }
+
+    private fun isPrepared(source: MediaSource, clip: VisualClip) = workspace.framesFile(source, clip).exists()
+
+    fun chooseSoundRange(id: String, start: Boolean, timeUs: Long) {
+        if (playing) pause()
+        updateAudio(id, "range-$id") { clip -> if (start) clip.startingAt(timeUs) else project?.source(clip.sourceId)?.let { clip.endingAt(timeUs, it) } ?: clip }
+        project?.audio?.firstOrNull { it.id == id }?.let { seek(it.startUs) }
+    }
+
+    fun seekInClip(id: String, timeUs: Long) {
+        val p = project ?: return
+        val clip = p.clips.firstOrNull { it.id == id } ?: return
+        seek(Timeline.clipStartUs(p, id) + Timeline.localTimeAt(clip, timeUs))
+    }
+
+    fun seekInSound(id: String, timeUs: Long) {
+        val clip = project?.audio?.firstOrNull { it.id == id } ?: return
+        seek(clip.startUs + ((timeUs - clip.inUs) / clip.speed).toLong())
+    }
+
+    /** Instant of its source that a clip or sound is showing or playing now, or null if it is not its turn. */
+    fun sourceTimeOf(id: String): Long? {
+        val p = project ?: return null
+        p.audio.firstOrNull { it.id == id }?.let { sound ->
+            return if (playheadUs in sound.startUs..sound.endUs) sound.inUs + ((playheadUs - sound.startUs) * sound.speed).toLong() else null
+        }
+        return Timeline.locate(p, playheadUs.coerceAtMost((totalUs - 1).coerceAtLeast(0)))?.takeIf { it.clip.id == id }?.sourceUs
+    }
+
+    /** Selects a part and goes to it. */
+    fun showClip(id: String) {
+        val p = project ?: return
+        select(id)
+        seek(Timeline.clipStartUs(p, id))
+    }
+
+    /** Reader of small pictures of a whole video or animation. Whoever asks for it closes it. */
+    fun thumbnailsOf(clip: VisualClip, source: MediaSource) = SourceThumbnails(workspace.sourceFile(source), source, openFrames(clip, source))
 
     // ---- Playback and preview --------------------------------------------------------------------------------------
 
@@ -518,7 +598,16 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
                 ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { pictures[turn] = it }
             val started = SystemClock.elapsedRealtime()
             val time = if (p.mode == ProjectMode.STATIC) 0 else playheadUs.coerceAtMost((Timeline.totalUs(p) - 1).coerceAtLeast(0))
-            runCatching { renderer.render(p, Timeline.quantize(time, p.fps), picture) }
+            val at = if (choosing) time else Timeline.quantize(time, p.fps)
+            val shown = if (choosing) Timeline.locate(p, at)?.clip else null
+            runCatching {
+                if (shown != null && p.source(shown.sourceId)?.let { it.kind == SourceKind.VIDEO && !isPrepared(it, shown) } == true) {
+                    // Its background can only be removed once it is prepared.
+                    originalsRenderer.render(p.copy(clips = p.clips.map { it.copy(frameMasksFile = null) }), at, picture)
+                } else {
+                    renderer.render(p, at, picture)
+                }
+            }
             frame = picture.asImageBitmap()
             if (playing) {
                 // On modest phones it is better to lose some sharpness while playing than to skip frames.
@@ -572,12 +661,15 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
 
     // ---- Background removal ----------------------------------------------------------------------------------------
 
-    /** Original picture and current mask of a still image, to edit them. */
+    /** Original picture and current mask of a still image, to edit them. Of a video, the frame on screen. */
     suspend fun openMask(id: String): Pair<Bitmap, Mask>? = withContext(Dispatchers.IO) {
         val p = project ?: return@withContext null
         val clip = p.clips.firstOrNull { it.id == id }
         val layer = p.layers.firstOrNull { it.id == id } as? ImageLayer
         val source = p.source(clip?.sourceId ?: layer?.sourceId ?: return@withContext null) ?: return@withContext null
+        if (source.kind != SourceKind.IMAGE) {
+            return@withContext sourcePicture(id)?.let { it to Mask(it.width, it.height, ByteArray(it.width * it.height) { -1 }) }
+        }
         val picture = StillImages.load(workspace.sourceFile(source), Masks.EDIT_SIDE)
         val saved = (clip?.maskFile ?: layer?.maskFile)?.let { runCatching { Masks.load(workspace.maskFile(it)) }.getOrNull() }
         picture to (saved?.takeIf { it.width == picture.width && it.height == picture.height }
@@ -585,8 +677,25 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
     }
 
     /** Finds the subject of a picture. Throws an exception with a readable message if there is none. */
-    suspend fun findSubject(picture: Bitmap): Mask = withContext(Dispatchers.Default) {
-        BackgroundRemover(context).use { it.mask(picture, Masks.EDIT_SIDE) }
+    suspend fun findSubject(picture: Bitmap): Cutout = withContext(Dispatchers.Default) {
+        BackgroundRemover(context).use { it.cutout(picture, Masks.EDIT_SIDE) }
+    }
+
+    /** Transparent PNG of a still image with its background removed, ready to be saved, or null if it failed. */
+    suspend fun cutoutPng(id: String, mask: Mask): File? = withContext(Dispatchers.IO) {
+        try {
+            val p = project ?: return@withContext null
+            val source = p.source((p.clips.firstOrNull { it.id == id }?.sourceId ?: (p.layers.firstOrNull { it.id == id } as? ImageLayer)?.sourceId).orEmpty())
+                ?: return@withContext null
+            // Larger than the mask on purpose: the picture keeps its detail and only the outline is enlarged.
+            val result = Masks.apply(StillImages.load(workspace.sourceFile(source), 2 * Masks.EDIT_SIDE), mask)
+            Sharing.prepare(context, "${source.displayName.substringBeforeLast('.').ifBlank { "Imagen" }} sin fondo.png").also { file ->
+                file.outputStream().use { result.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        } catch (e: IOException) {
+            messages.tryEmit(e.readable("No se pudo crear el PNG"))
+            null
+        }
     }
 
     fun saveMask(id: String, mask: Mask?) = viewModelScope.launch {
@@ -601,35 +710,92 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         }
     }
 
-    /** Removes the background of every frame of a video or animation. */
-    fun removeBackground(clip: VisualClip, source: MediaSource) = work("Quitando el fondo") {
+    /** Frame on screen of a video or animation, and what stands out in it. */
+    suspend fun frameSubject(picture: Bitmap): Cutout = withContext(Dispatchers.Default) {
+        BackgroundRemover(context).use { it.frameCutout(picture, max(picture.width, picture.height)) } ?: throw NoSubjectException()
+    }
+
+    /** Removes the background of the frames of a video or animation that are used, as [options] say. */
+    fun removeBackground(id: String, options: CutoutOptions) = work("Quitando el fondo") {
+        val masked = withMasks(id, options) ?: return@work
+        updateClip(id) { masked(it) }
+        showMasks()
+    }
+
+    fun restoreBackground(id: String) = updateClip(id) { it.copy(frameMasksFile = null, masksInUs = null, masksOutUs = null) }
+
+    /** After choosing a longer part, removes the background also from what was added. It is one step with that change. */
+    private suspend fun completeMasks(id: String) {
+        busy = Busy("Quitando el fondo", -1f) { workJob?.cancel() }
+        try {
+            val clip = project?.clips?.firstOrNull { it.id == id } ?: return
+            val masked = withMasks(id, clip.cutout) ?: return
+            amend(id, masked)
+            showMasks()
+        } catch (e: CancellationException) {
+            amend(id) { it.copy(frameMasksFile = null, masksInUs = null, masksOutUs = null) }
+            messages.tryEmit("Se detuvo: el video vuelve a tener su fondo")
+            throw e
+        }
+    }
+
+    /** Changes a clip without adding a step to undo. */
+    private fun amend(id: String, change: (VisualClip) -> VisualClip) {
+        val before = project ?: return
+        apply(before, before.copy(clips = before.clips.map { if (it.id == id) change(it) else it }))
+    }
+
+    private suspend fun showMasks() {
+        withContext(renderThread) { assets.refresh() }
+        requestFrame()
+    }
+
+    /** Analyzes the frames of the part in use that were not analyzed yet with the same options. */
+    private suspend fun withMasks(id: String, options: CutoutOptions): ((VisualClip) -> VisualClip)? {
+        val p = project ?: return null
+        val clip = p.clips.firstOrNull { it.id == id } ?: return null
+        val source = p.source(clip.sourceId) ?: return null
         val name = "${newId()}.bsf"
+        // A little more on each side, so that adjusting an end slightly needs nothing else.
+        val from = max(clip.windowInUs, clip.inUs - MASK_MARGIN_US)
+        val to = min(clip.windowOutUs, clip.outUs + MASK_MARGIN_US)
         withContext(mediaThread) {
-            val store = FrameStore.open(workspace.framesFile(source, clip)) ?: error("El video no está preparado")
-            store.use { frames ->
-                BackgroundRemover(context).use { remover ->
-                    val (width, height) = Masks.sizeFor(frames.width, frames.height, FRAME_MASK_SIDE)
-                    FrameStore.Writer(workspace.maskFile(name).also { it.parentFile?.mkdirs() }, width, height).use { writer ->
-                        // The preview's frame rate is enough: consecutive frames are almost equal.
-                        val gap = 1_000_000L / max(15, project?.fps ?: 15) * 9 / 10
-                        var last = Long.MIN_VALUE / 2
-                        for (index in 0 until frames.count) {
-                            val time = frames.timesUs[index]
-                            if (time - last < gap || Timeline.isCut(clip.cuts, time)) continue
-                            ensureActive()
-                            last = time
-                            val picture = frames.bitmap(index) ?: continue
-                            writer.addMask(time, remover.frameMask(picture, FRAME_MASK_SIDE).alpha)
-                            busy = Busy("Quitando el fondo", (index + 1f) / frames.count) { workJob?.cancel() }
+            val frames = openFrames(clip, source) ?: error("El video no está preparado")
+            val known = clip.frameMasksFile?.takeIf { clip.cutout == options }?.let { FrameStore.open(workspace.maskFile(it)) }
+            frames.use {
+                known.use {
+                    BackgroundRemover(context).use { remover ->
+                        val (width, height) = Masks.sizeFor(frames.width, frames.height, FRAME_MASK_SIDE)
+                        val old = known?.takeIf { it.width == width && it.height == height }
+                        val oldRange = old?.let { it.timesUs.first() until it.endUs } ?: LongRange.EMPTY
+                        FrameStore.Writer(workspace.maskFile(name).also { it.parentFile?.mkdirs() }, width, height).use { writer ->
+                            // The preview's frame rate is enough: consecutive frames are almost equal.
+                            val gap = 1_000_000L / max(15, p.fps) * 9 / 10
+                            var last = Long.MIN_VALUE / 2
+                            var reused = old == null
+                            fun reuse() {
+                                reused = true
+                                for (i in 0 until old!!.count) if (old.timesUs[i] in from..to) writer.addMask(old.timesUs[i], old.mask(i))
+                            }
+                            val indices = frames.indexAt(from)..frames.indexAt((to - 1).coerceAtLeast(from))
+                            for (index in indices) {
+                                val time = frames.timesUs[index]
+                                if (!reused && time >= oldRange.first) reuse()
+                                if (time - last < gap || time in oldRange) continue
+                                ensureActive()
+                                last = time
+                                val picture = frames.bitmap(index) ?: continue
+                                writer.addMask(time, remover.frameMask(picture, FRAME_MASK_SIDE, options).alpha)
+                                busy = Busy("Quitando el fondo", (index - indices.first + 1f) / (indices.last - indices.first + 1)) { workJob?.cancel() }
+                            }
+                            if (!reused) reuse()
+                            writer.finish(to)
                         }
-                        writer.finish(frames.endUs)
                     }
                 }
             }
         }
-        updateClip(clip.id) { it.copy(frameMasksFile = name) }
-        withContext(renderThread) { assets.refresh() }
-        requestFrame()
+        return { it.copy(frameMasksFile = name, masksInUs = from, masksOutUs = to, cutout = options) }
     }
 
     // ---- Frames ----------------------------------------------------------------------------------------------------
@@ -691,11 +857,10 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
             return
         }
         panel = null
-        val at = if (playheadUs < totalUs - 50_000) playheadUs else 0
         work("Guardando la grabación") {
             val source = graph.projects.addSource(id, "Grabación", "m4a") { file.copyTo(it, overwrite = true) }
             file.delete()
-            val clip = graph.factory.sound(source, AudioOrigin.RECORDED, at)
+            val clip = graph.factory.sound(source, AudioOrigin.RECORDED)
             val p = project ?: return@work
             commit(p.copy(sources = p.sources + source, audio = p.audio + clip))
             selectedId = clip.id
@@ -745,7 +910,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         val current = project ?: return
         viewModelScope.launch {
             val saved = runCatching { graph.projects.load(id) }.getOrNull() ?: return@launch
-            project = current.copy(export = saved.export, fps = saved.fps, stickerId = saved.stickerId, name = saved.name)
+            project = current.copy(export = saved.export, fps = saved.fps, stickerId = saved.stickerId, packId = saved.packId, name = saved.name)
         }
     }
 
@@ -771,18 +936,21 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         // Without pending edits nothing is written: the export screen may have saved a newer state.
         val state = snapshot().takeIf { it != written }
         if (state != null) graph.scope.launch { runCatching { graph.projects.save(state) } }
-        renderThread.executor.execute { assets.close() }
+        renderThread.executor.execute {
+            assets.close()
+            originals.close()
+        }
         renderThread.close()
         mediaThread.close()
     }
 
     companion object {
         const val PEAKS_PER_SECOND = 50
-        const val MIN_SOUND_US = 50_000L
         private const val FULL_SIDE = 640
         private const val MIN_SIDE = 256
         private const val HISTORY = 80
         private const val FRAME_MASK_SIDE = 480
+        private const val MASK_MARGIN_US = 300_000L
         private const val THUMBNAIL_STEP_US = 200_000L
         private val SHARED_PANELS = setOf(EditorPanel.OUTLINE, EditorPanel.CANVAS, EditorPanel.ANIMATION)
     }

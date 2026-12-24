@@ -53,8 +53,8 @@ class LibraryViewModel(private val graph: Graph) : ViewModel() {
             }
             val mode = if (sticker.animated || sticker.hasSound) ProjectMode.ANIMATED else ProjectMode.STATIC
             val picks = buildList {
-                add(Picked(android.net.Uri.fromFile(graph.library.image(sticker.id)).toString()))
-                if (sticker.hasSound) add(Picked(android.net.Uri.fromFile(graph.library.sound(sticker.id)).toString()))
+                add(Picked(android.net.Uri.fromFile(graph.library.image(sticker.id))))
+                if (sticker.hasSound) add(Picked(android.net.Uri.fromFile(graph.library.sound(sticker.id))))
             }
             val project = graph.factory.create(mode, picks).project
             graph.projects.save(project.copy(name = sticker.name, stickerId = sticker.id))

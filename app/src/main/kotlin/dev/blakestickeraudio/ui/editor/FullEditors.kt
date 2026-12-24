@@ -1,6 +1,5 @@
 package dev.blakestickeraudio.ui.editor
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,7 +59,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import dev.blakestickeraudio.data.GalleryKind
 import dev.blakestickeraudio.design.ChoiceRow
 import dev.blakestickeraudio.design.MainButton
 import dev.blakestickeraudio.design.SoftButton
@@ -70,12 +69,11 @@ import dev.blakestickeraudio.model.CropShape
 import dev.blakestickeraudio.model.CropSpec
 import dev.blakestickeraudio.model.ImageLayer
 import dev.blakestickeraudio.model.MediaSource
+import dev.blakestickeraudio.model.SourceKind
 import dev.blakestickeraudio.model.TimeRange
 import dev.blakestickeraudio.model.Timeline
 import dev.blakestickeraudio.model.VisualClip
 import dev.blakestickeraudio.ui.count
-import dev.blakestickeraudio.ui.importer.Choice
-import dev.blakestickeraudio.ui.importer.SegmentPicker
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -101,7 +99,10 @@ fun FullEditorHost(model: EditorViewModel, editor: FullEditor) {
                 }
             }
         }
-        is FullEditor.Background -> MaskEditor(model, editor.id, close)
+        is FullEditor.Background -> {
+            val clip = project.clips.firstOrNull { it.id == editor.id }?.takeIf { project.source(it.sourceId)?.kind != SourceKind.IMAGE }
+            MaskEditor(model, editor.id, clip, close)
+        }
         is FullEditor.Frames -> {
             val clip = project.clips.firstOrNull { it.id == editor.clipId }
             val source = clip?.let { project.source(it.sourceId) }
@@ -112,28 +113,17 @@ fun FullEditorHost(model: EditorViewModel, editor: FullEditor) {
                 }
             }
         }
-        is FullEditor.Segment -> {
-            val clip = project.clips.firstOrNull { it.id == editor.clipId }
-            val source = clip?.let { project.source(it.sourceId) }
-            if (clip != null && source != null) {
-                SegmentPicker(
-                    Choice(Uri.fromFile(model.workspace.sourceFile(source)), source.displayName, GalleryKind.VIDEO, source.durationUs / 1000), close,
-                    { from, to ->
-                        close()
-                        model.changeSegment(clip.id, from, to)
-                    },
-                    clip.windowInUs, clip.windowOutUs,
-                )
-            }
-        }
     }
 }
 
 @Composable
-internal fun FullScreenTool(title: String, subtitle: String?, onCancel: () -> Unit, onDone: () -> Unit, canFinish: Boolean = true, controls: @Composable ColumnScope.() -> Unit, content: @Composable () -> Unit) {
+internal fun FullScreenTool(title: String, subtitle: String?, onCancel: () -> Unit, onDone: () -> Unit, canFinish: Boolean = true, actions: @Composable RowScope.() -> Unit = {}, controls: @Composable ColumnScope.() -> Unit, content: @Composable () -> Unit) {
     // The empty click stops touches from reaching the editor behind.
     Column(Modifier.fillMaxSize().background(Studio.Background).clickable(enabled = false) {}) {
-        TopBar(title, subtitle = subtitle, onBack = onCancel) { MainButton("Listo", onDone, Modifier.padding(end = 4.dp), enabled = canFinish, compact = true) }
+        TopBar(title, subtitle = subtitle, onBack = onCancel) {
+            actions()
+            MainButton("Listo", onDone, Modifier.padding(end = 4.dp), enabled = canFinish, compact = true)
+        }
         Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { content() }
         Column(Modifier.fillMaxWidth().background(Studio.Surface).navigationBarsPadding().padding(Studio.Edge), verticalArrangement = Arrangement.spacedBy(12.dp), content = controls)
     }

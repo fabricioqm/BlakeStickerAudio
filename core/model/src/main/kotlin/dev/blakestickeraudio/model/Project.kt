@@ -35,6 +35,8 @@ data class StickerProject(
     val editor: EditorState = EditorState(),
     /** The library sticker created from this project, replaced when it is exported again. */
     val stickerId: String? = null,
+    /** The pack where the sticker was started: it is saved there unless the user chooses another one. */
+    val packId: String? = null,
     val version: Int = 1,
 ) {
     fun source(id: String): MediaSource? = sources.firstOrNull { it.id == id }
@@ -139,6 +141,17 @@ data class ColorAdjust(
 }
 
 @Serializable
+enum class FadeSide { ALL, TOP, BOTTOM, LEFT, RIGHT }
+
+/** How a picture vanishes towards its edges, which are those of its visible part. */
+@Serializable
+data class FadeSpec(
+    /** 0 leaves the edges as they are; with 1 only the center, or the opposite side, stays opaque. */
+    val amount: Float = 0f,
+    val side: FadeSide = FadeSide.ALL,
+)
+
+@Serializable
 data class TimeRange(val startUs: Long, val endUs: Long) {
     val lengthUs: Long get() = endUs - startUs
 }
@@ -164,7 +177,25 @@ data class VisualClip(
     val maskFile: String? = null,
     /** One mask per frame for videos and animations, relative to the project folder. */
     val frameMasksFile: String? = null,
+    /** Part of the source that [frameMasksFile] covers. Null in projects from before, where it was the prepared one. */
+    val masksInUs: Long? = null,
+    val masksOutUs: Long? = null,
+    /** How the background of the frames is removed. Stricter than with a still picture: the haze would flicker. */
+    val cutout: CutoutOptions = CutoutOptions(strength = 0.7f),
+    val fade: FadeSpec = FadeSpec(),
 )
+
+/**
+ * How much of a picture is taken as background.
+ *
+ * @param strength how much is removed, from 0 (keeps every doubtful area) to 1 (keeps only what is certain)
+ * @param edge moves the outline: negative cuts into the subject, positive leaves a margin around it. In pixels of a
+ * picture of 1024
+ * @param softness width of the fade of the outline, in the same pixels. It goes inwards: outwards it would show the background
+ * @param onlyMain keeps a single subject, the largest and most centered
+ */
+@Serializable
+data class CutoutOptions(val strength: Float = 0.5f, val edge: Float = 0f, val softness: Float = 0f, val onlyMain: Boolean = false)
 
 @Serializable
 enum class Motion { NONE, PULSE, SHAKE, BOUNCE, FLOAT, SWING, SPIN, BLINK }
@@ -226,6 +257,7 @@ data class ImageLayer(
     override val opacity: Float = 1f,
     val crop: CropSpec = CropSpec.FULL,
     val maskFile: String? = null,
+    val fade: FadeSpec = FadeSpec(),
 ) : Layer
 
 @Serializable
@@ -321,7 +353,21 @@ data class OutlineSpec(
     val enabled: Boolean = false,
     val width: Float = 10f,
     val color: Int = 0xFFFFFFFF.toInt(),
-)
+) {
+    /** Scale of a picture that fills [canvas] and leaves room for the border around it. */
+    fun roomIn(canvas: CanvasSpec): Float = if (enabled) 1f - 2 * (width + 2f) / minOf(canvas.width, canvas.height) else 1f
+}
+
+/** Changes the border. The clips that fill the canvas are adjusted, so that the border is not cut at its edges. */
+fun StickerProject.withOutline(new: OutlineSpec): StickerProject {
+    val before = outline.roomIn(canvas)
+    val after = new.roomIn(canvas)
+    return copy(outline = new, clips = clips.map {
+        val t = it.transform
+        val fills = t.cx == 0.5f && t.cy == 0.5f && t.rotation == 0f && kotlin.math.abs(t.scale - before) < 0.001f
+        if (fills) it.copy(transform = t.copy(scale = after)) else it
+    })
+}
 
 @Serializable
 enum class LoopMode { FORWARD, PING_PONG }
@@ -354,7 +400,6 @@ data class EditorState(
     val playheadUs: Long = 0,
     val selectedId: String? = null,
     val previewBackground: PreviewBackground = PreviewBackground.CHECKER,
-    val pixelsPerSecond: Float = 96f,
 )
 
 @Serializable

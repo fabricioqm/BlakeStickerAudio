@@ -215,7 +215,7 @@ class ProjectRepository(
             val names = project.sources.map { "sources/${it.fileName}" } +
                 project.clips.flatMap { listOfNotNull(it.maskFile, it.frameMasksFile) }.map { "masks/$it" }
             if (names.any { !ENTRY.matches(it) || !File(folder, it).exists() }) throw IOException("Al proyecto le faltan archivos")
-            save(project.copy(id = id, stickerId = null, updatedAt = System.currentTimeMillis()))
+            save(project.copy(id = id, stickerId = null, packId = null, updatedAt = System.currentTimeMillis()))
             id
         } catch (e: Exception) {
             folder.deleteRecursively()

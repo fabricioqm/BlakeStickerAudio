@@ -18,13 +18,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Healing
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -47,31 +52,49 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.blakestickeraudio.design.Hint
+import dev.blakestickeraudio.design.MainButton
 import dev.blakestickeraudio.design.ProgressOverlay
+import dev.blakestickeraudio.design.SoftButton
 import dev.blakestickeraudio.design.Studio
 import dev.blakestickeraudio.design.SwitchRow
 import dev.blakestickeraudio.design.ToolButton
 import dev.blakestickeraudio.design.ValueSlider
 import dev.blakestickeraudio.design.checkerboard
+import dev.blakestickeraudio.media.Cutout
 import dev.blakestickeraudio.media.Mask
 import dev.blakestickeraudio.media.Masks
 import dev.blakestickeraudio.media.NoSubjectException
+import dev.blakestickeraudio.model.CutoutOptions
+import dev.blakestickeraudio.model.VisualClip
+import dev.blakestickeraudio.ui.rememberFileSaver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.min
+import kotlin.math.roundToInt
 
-private enum class MaskTool { WAND, ERASE, RESTORE }
+private enum class MaskTool { AUTO, WAND, ERASE, RESTORE }
 
 /**
  * A picture and its transparency while it is being edited. Both are painted at the same time, so the result is seen
  * under the finger without composing the whole picture again.
  */
 private class MaskCanvas(val picture: Bitmap, mask: Mask) {
+    private class Step(val alpha: Bitmap, val automatic: Mask?, val options: CutoutOptions)
+
     var alpha: Bitmap = Masks.toBitmap(mask).copy(Bitmap.Config.ALPHA_8, true)
         private set
     val shown: Bitmap = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
-    private val history = ArrayDeque<Bitmap>()
+    private val history = ArrayDeque<Step>()
+
+    /** Automatic result under the changes made by hand, if there is one. */
+    private var automatic: Mask? = null
+
+    /** How the automatic result should look. It is applied shortly after with [adjust]. */
+    var options by mutableStateOf(CutoutOptions())
+    var applied by mutableStateOf<CutoutOptions?>(null)
+        private set
 
     /** Changes with every edit, to draw again. */
     var version by mutableIntStateOf(0)
@@ -81,21 +104,45 @@ private class MaskCanvas(val picture: Bitmap, mask: Mask) {
     init { compose() }
 
     fun remember() {
-        history.addLast(alpha.copy(Bitmap.Config.ALPHA_8, true))
+        history.addLast(Step(alpha.copy(Bitmap.Config.ALPHA_8, true), automatic, applied ?: options))
         while (history.size > 20) history.removeFirst()
     }
 
     fun undo() {
-        alpha = history.removeLastOrNull() ?: return
+        val step = history.removeLastOrNull() ?: return
+        alpha = step.alpha
+        automatic = step.automatic
+        options = step.options
+        applied = step.options.takeIf { automatic != null }
         compose()
     }
 
-    fun forget() { history.removeLastOrNull() }
-
+    /** Forgets the automatic result and shows [mask] as it is. */
     fun replace(mask: Mask) {
+        automatic = null
+        applied = null
+        show(mask)
+    }
+
+    /** Shows the automatic result, keeping what was erased or recovered by hand over the previous one. */
+    fun adjust(mask: Mask, options: CutoutOptions) {
+        val before = automatic?.alpha
+        val now = if (before == null) null else mask().alpha
+        val result = if (before == null || now == null) mask else {
+            Mask(mask.width, mask.height, ByteArray(now.size) { if (now[it] == before[it]) mask.alpha[it] else now[it] })
+        }
+        automatic = mask
+        applied = options
+        show(result)
+    }
+
+    private fun show(mask: Mask) {
         alpha = Masks.toBitmap(mask).copy(Bitmap.Config.ALPHA_8, true)
         compose()
     }
+
+    /** Changes made by hand over the current state. */
+    fun touch(mask: Mask) = show(mask)
 
     private fun compose() {
         Masks.compose(shown, picture, alpha)
@@ -126,37 +173,50 @@ private class MaskCanvas(val picture: Bitmap, mask: Mask) {
     fun mask(): Mask = Masks.fromBitmap(alpha)
 }
 
-/** Removes the background of a still picture: automatically, by color or by hand. */
+/**
+ * Removes the background of a picture: with the levels the user chooses, by color or by hand. Nothing is removed until
+ * it is asked for.
+ *
+ * @param video the clip, when it is a video or animation: the levels are chosen on a frame and used on all of them
+ */
 @Composable
-fun MaskEditor(model: EditorViewModel, id: String, onClose: () -> Unit) {
+fun MaskEditor(model: EditorViewModel, id: String, video: VisualClip?, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val save = rememberFileSaver({ model.messages.tryEmit(it) }, "image/png")
     var canvas by remember { mutableStateOf<MaskCanvas?>(null) }
-    var tool by remember { mutableStateOf(MaskTool.ERASE) }
+    var cutout by remember { mutableStateOf<Cutout?>(null) }
+    var tool by remember { mutableStateOf(MaskTool.AUTO) }
     var brush by remember { mutableFloatStateOf(46f) }
     var tolerance by remember { mutableFloatStateOf(0.2f) }
     var everywhere by remember { mutableStateOf(false) }
-    var working by remember { mutableStateOf(false) }
+    var working by remember { mutableStateOf<String?>(null) }
+    var sliding by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var finger by remember { mutableStateOf<Offset?>(null) }
 
-    fun automatic() {
+    fun detect() {
         val target = canvas ?: return
+        if (working != null || target.applied != null) return
+        notice = null
         scope.launch {
-            working = true
-            notice = null
+            working = "Buscando lo principal"
             try {
-                val found = model.findSubject(target.picture)
+                val found = cutout ?: if (video != null) model.frameSubject(target.picture) else model.findSubject(target.picture)
+                val options = target.options
+                val mask = withContext(Dispatchers.Default) { found.mask(options) }
                 target.remember()
-                target.replace(found)
+                target.adjust(mask, options)
+                cutout = found
+                if (found.limited) notice = "Se usó el modo rápido, menos preciso: el teléfono tiene poca memoria libre."
             } catch (e: NoSubjectException) {
-                notice = "No se distingue un elemento principal. Prueba con la varita o el borrador."
+                notice = if (video != null) "En este fotograma no se distingue un elemento principal. Prueba en otro momento del video." else "No se distingue un elemento principal. Prueba con la varita o el borrador."
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 notice = "No se pudo analizar la imagen"
             } finally {
-                working = false
+                working = null
             }
         }
     }
@@ -169,39 +229,99 @@ fun MaskEditor(model: EditorViewModel, id: String, onClose: () -> Unit) {
             return@LaunchedEffect
         }
         val (picture, mask) = opened
-        canvas = MaskCanvas(picture, mask)
-        // The first time, the automatic result is what almost everyone wants.
-        if (mask.alpha.all { it.toInt() == -1 }) automatic()
+        canvas = MaskCanvas(picture, mask).also { if (video != null) it.options = video.cutout }
+        // It was already removed: what is left are the finishing touches.
+        if (mask.alpha.any { it.toInt() != -1 }) tool = MaskTool.ERASE
+    }
+
+    // The result follows the controls. If they move faster than it can be calculated, the steps in between are skipped.
+    LaunchedEffect(canvas, cutout) {
+        val target = canvas ?: return@LaunchedEffect
+        val found = cutout ?: return@LaunchedEffect
+        snapshotFlow { target.options }.conflate().collect { options ->
+            if (target.applied == null || target.applied == options) return@collect
+            val mask = withContext(Dispatchers.Default) { found.mask(options) }
+            if (target.applied != null) target.adjust(mask, options)
+        }
     }
 
     val current = canvas
+
+    fun adjust(change: CutoutOptions.() -> CutoutOptions) {
+        val target = current ?: return
+        // A whole slide is a single step for undoing.
+        if (!sliding) target.remember()
+        sliding = true
+        target.options = target.options.change()
+    }
+
     FullScreenTool(
-        "Quitar fondo", "Con dos dedos acercas la imagen", onClose,
+        "Quitar fondo", if (video != null) "Se aplicará a todo el video" else "Dos dedos para acercar", onClose,
         onDone = {
+            if (video != null) {
+                onClose()
+                model.removeBackground(id, current!!.options)
+                return@FullScreenTool
+            }
             val mask = current!!.mask()
             model.saveMask(id, if (mask.alpha.all { it.toInt() == -1 }) null else mask)
             onClose()
         },
-        canFinish = current != null && !working,
+        canFinish = current != null && working == null && if (current.applied == null) video == null else current.applied == current.options,
+        actions = {
+            if (video == null) SoftButton("PNG", {
+                scope.launch {
+                    working = "Creando el PNG"
+                    model.cutoutPng(id, current!!.mask())?.let(save)
+                    working = null
+                }
+            }, Modifier.semantics { contentDescription = "Guardar como PNG transparente" }.padding(end = 8.dp), Icons.Rounded.SaveAlt, enabled = current != null && working == null, compact = true)
+        },
         controls = {
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                ToolButton(Icons.Rounded.AutoAwesome, "Auto", ::automatic, Modifier.weight(1f), tint = Studio.VioletBright)
+            if (video == null) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                ToolButton(Icons.Rounded.AutoAwesome, "Detectar", {
+                    tool = MaskTool.AUTO
+                    notice = null
+                }, Modifier.weight(1f), selected = tool == MaskTool.AUTO, tint = Studio.VioletBright)
                 ToolButton(Icons.Rounded.AutoFixHigh, "Varita", { tool = MaskTool.WAND }, Modifier.weight(1f), selected = tool == MaskTool.WAND)
                 ToolButton(EraserIcon, "Borrar", { tool = MaskTool.ERASE }, Modifier.weight(1f), selected = tool == MaskTool.ERASE)
                 ToolButton(Icons.Rounded.Healing, "Recuperar", { tool = MaskTool.RESTORE }, Modifier.weight(1f), selected = tool == MaskTool.RESTORE)
-                ToolButton(Icons.AutoMirrored.Rounded.Undo, "Deshacer", { current?.undo() }, Modifier.weight(1f), enabled = current?.canUndo == true)
+                ToolButton(Icons.AutoMirrored.Rounded.Undo, "Deshacer", { current?.undo() }, Modifier.weight(1f), enabled = current?.canUndo == true && working == null)
                 ToolButton(Icons.Rounded.RestartAlt, "Todo", {
                     current?.let {
                         it.remember()
                         it.replace(Mask(it.picture.width, it.picture.height, ByteArray(it.picture.width * it.picture.height) { -1 }))
                     }
-                }, Modifier.weight(1f))
+                }, Modifier.weight(1f), enabled = working == null)
             }
-            if (tool == MaskTool.WAND) {
-                ValueSlider("Tolerancia", tolerance, 0.02f..0.8f, { tolerance = it }, text = "${(tolerance * 100).toInt()} %")
-                SwitchRow("Ese color en toda la imagen", everywhere, { everywhere = it })
-            } else {
-                ValueSlider("Tamaño del pincel", brush, 8f..140f, { brush = it })
+            when (tool) {
+                MaskTool.AUTO -> if (current?.applied == null) {
+                    Text("Detecta lo principal y quita lo demás. Después eliges cuánto con las barras.", style = MaterialTheme.typography.bodyMedium, color = Studio.TextSoft)
+                    MainButton("Quitar el fondo", ::detect, Modifier.fillMaxWidth(), Icons.Rounded.AutoAwesome, enabled = current != null && working == null)
+                    if (video?.frameMasksFile != null) {
+                        SoftButton("Devolver el fondo al video", {
+                            model.restoreBackground(id)
+                            onClose()
+                        }, Modifier.fillMaxWidth(), Icons.Rounded.RestartAlt)
+                    }
+                } else {
+                    val options = current.options
+                    val stop = { sliding = false }
+                    ValueSlider("Fuerza", options.strength, 0f..1f, { adjust { copy(strength = it) } }, text = "${(options.strength * 100).roundToInt()} %", onDone = stop)
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) {
+                        ValueSlider("Borde", options.edge, -10f..10f, { adjust { copy(edge = it.roundToInt().toFloat()) } }, Modifier.weight(1f), edgeText(options.edge), onDone = stop)
+                        ValueSlider("Suavidad", options.softness, 0f..40f, { adjust { copy(softness = it.roundToInt().toFloat()) } }, Modifier.weight(1f), onDone = stop)
+                    }
+                    SwitchRow("Solo lo principal", options.onlyMain, {
+                        adjust { copy(onlyMain = it) }
+                        stop()
+                    }, detail = "Quita las demás personas u objetos separados")
+                }
+                MaskTool.WAND -> {
+                    ValueSlider("Tolerancia", tolerance, 0.02f..0.8f, { tolerance = it }, text = "${(tolerance * 100).toInt()} %")
+                    SwitchRow("Ese color en toda la imagen", everywhere, { everywhere = it })
+                }
+                else -> ValueSlider("Tamaño del pincel", brush, 8f..140f, { brush = it })
             }
             notice?.let { Hint(it, color = Studio.Graphics) }
         },
@@ -222,20 +342,27 @@ fun MaskEditor(model: EditorViewModel, id: String, onClose: () -> Unit) {
                         },
                         onStart = {
                             notice = null
-                            current.remember()
+                            if (tool != MaskTool.AUTO) current.remember()
                         },
-                        onCancel = { current.undo() },
-                        onStroke = { from, to, scale -> if (tool != MaskTool.WAND) current.paint(from, to, brush.dp.toPx() / scale, tool == MaskTool.ERASE) },
-                        onFinger = { finger = if (tool == MaskTool.WAND) null else it },
+                        onCancel = { if (tool != MaskTool.AUTO) current.undo() },
+                        onStroke = { from, to, scale ->
+                            when (tool) {
+                                // Nothing to paint: the finger moves the enlarged picture.
+                                MaskTool.AUTO -> if (zoom > 1f) pan += (to - from) * scale
+                                MaskTool.WAND -> Unit
+                                else -> current.paint(from, to, brush.dp.toPx() / scale, tool == MaskTool.ERASE)
+                            }
+                        },
+                        onFinger = { finger = if (tool == MaskTool.WAND || tool == MaskTool.AUTO) null else it },
                         onTap = { at ->
-                            if (tool == MaskTool.WAND && !working) {
+                            if (tool == MaskTool.WAND && working == null) {
                                 scope.launch {
-                                    working = true
+                                    working = "Quitando ese color"
                                     val result = withContext(Dispatchers.Default) {
                                         Masks.removeColor(current.picture, current.mask(), at.x.toInt(), at.y.toInt(), tolerance, everywhere)
                                     }
-                                    current.replace(result)
-                                    working = false
+                                    current.touch(result)
+                                    working = null
                                 }
                             }
                         },
@@ -253,9 +380,15 @@ fun MaskEditor(model: EditorViewModel, id: String, onClose: () -> Unit) {
                     drawCircle(Color.White, brush.dp.toPx() / 2, it, style = Stroke(1.5.dp.toPx()))
                 }
             }
-            if (working) ProgressOverlay("Quitando el fondo", -1f, Modifier.fillMaxSize())
+            working?.let { ProgressOverlay(it, -1f, Modifier.fillMaxSize()) }
         }
     }
+}
+
+private fun edgeText(edge: Float) = when {
+    edge < 0 -> "${-edge.toInt()} hacia dentro"
+    edge > 0 -> "${edge.toInt()} hacia fuera"
+    else -> "0"
 }
 
 private fun fitScale(width: Float, height: Float, picture: Bitmap) = min(width / picture.width, height / picture.height) * 0.94f

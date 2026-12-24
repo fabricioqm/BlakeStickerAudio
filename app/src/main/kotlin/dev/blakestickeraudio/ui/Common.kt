@@ -24,7 +24,6 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.blakestickeraudio.Graph
 import dev.blakestickeraudio.graph
-import dev.blakestickeraudio.model.MediaSource
 import java.io.File
 import java.io.IOException
 import java.time.Instant
@@ -49,10 +48,21 @@ fun shortTime(ms: Long): String {
 
 /** "07,35" for the editor, where hundredths matter. */
 fun preciseTime(us: Long): String {
-    val hundredths = us / 10_000
+    val hundredths = (us + 5_000) / 10_000
     val minutes = hundredths / 6000
     return if (minutes > 0) "%d:%02d,%02d".format(minutes, hundredths / 100 % 60, hundredths % 100) else "%d,%02d".format(hundredths / 100, hundredths % 100)
 }
+
+/** "0:03,250", to the millisecond. [short] leaves out the decimals that are zero, as in "0:03,5". */
+fun exactTime(us: Long, short: Boolean = false): String {
+    val ms = (us + 500) / 1000
+    val whole = "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
+    val rest = "%03d".format(ms % 1000)
+    return if (!short) "$whole,$rest" else if (ms % 1000 == 0L) whole else "$whole," + rest.trimEnd('0')
+}
+
+/** "1,250 s". */
+fun exactSeconds(us: Long): String = ((us + 500) / 1000).let { "%d,%03d s".format(it / 1000, it % 1000) }
 
 fun fileSize(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
@@ -106,12 +116,12 @@ object Sharing {
 
 /** Asks where to keep a file and copies it there, for phones without an app that accepts it. */
 @Composable
-fun rememberFileSaver(onMessage: (String) -> Unit): (File) -> Unit {
+fun rememberFileSaver(onMessage: (String) -> Unit, mimeType: String = "application/octet-stream"): (File) -> Unit {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     // The path survives if Android closes the app while the place is being chosen.
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mimeType)) { uri ->
         val file = pending?.let(::File)
         pending = null
         if (uri != null && file != null) scope.launch {
@@ -170,8 +180,6 @@ fun rememberSoundPreview(): SoundPreview {
     DisposableEffect(preview) { onDispose { preview.stop() } }
     return preview
 }
-
-fun MediaSource.describe(): String = displayName.substringBeforeLast('.').ifEmpty { displayName }
 
 /** Text of an error for the user. Errors of the system or the code itself are not written for people: [default] is shown. */
 fun Throwable.readable(default: String): String {

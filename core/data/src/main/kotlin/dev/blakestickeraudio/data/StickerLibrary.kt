@@ -6,6 +6,7 @@ import android.graphics.ImageDecoder
 import dev.blakestickeraudio.codec.OggOpus
 import dev.blakestickeraudio.codec.Webp
 import dev.blakestickeraudio.media.ProjectExporter
+import dev.blakestickeraudio.model.AutomaticName
 import dev.blakestickeraudio.model.WhatsAppRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -133,23 +134,33 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao) 
         val now = System.currentTimeMillis()
         val pack = Pack(newId(), clean(name), clean(publisher), stickerIds.firstOrNull(), now, now, 1)
         dao.insert(pack)
-        if (stickerIds.isNotEmpty()) dao.addToPack(pack.id, stickerIds, now)
+        if (stickerIds.isNotEmpty()) addToPack(pack.id, stickerIds)
         return pack.id
     }
 
     suspend fun updatePack(id: String, change: (Pack) -> Pack) {
         val pack = dao.pack(id) ?: return
         val changed = change(pack)
+        val name = clean(changed.name).ifEmpty { pack.name }
+        // Stickers named after the pack follow it.
+        if (name != pack.name) for (row in dao.rowsOf(id)) if (row.sticker.name == pack.name) dao.save(row.sticker.copy(name = name))
         dao.update(
             changed.copy(
-                name = clean(changed.name).ifEmpty { pack.name }, publisher = clean(changed.publisher).ifEmpty { pack.publisher },
+                name = name, publisher = clean(changed.publisher).ifEmpty { pack.publisher },
                 version = pack.version + 1, updatedAt = System.currentTimeMillis(),
             ),
         )
     }
 
     suspend fun deletePack(id: String) = dao.deletePack(id)
-    suspend fun addToPack(packId: String, stickerIds: List<String>) = dao.addToPack(packId, stickerIds, System.currentTimeMillis())
+
+    /** Stickers the user has not named take the name of the pack. */
+    suspend fun addToPack(packId: String, stickerIds: List<String>) {
+        val pack = dao.pack(packId) ?: return
+        for (id in stickerIds) dao.sticker(id)?.takeIf { AutomaticName.matches(it.name) }?.let { dao.save(it.copy(name = pack.name)) }
+        dao.addToPack(packId, stickerIds, System.currentTimeMillis())
+    }
+
     suspend fun removeFromPack(packId: String, stickerIds: List<String>) = dao.removeFromPack(packId, stickerIds, System.currentTimeMillis())
 
     private fun clean(text: String) = text.trim().replace(Regex("\\s+"), " ").take(WhatsAppRules.MAX_NAME)

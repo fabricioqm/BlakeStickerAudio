@@ -13,14 +13,49 @@ teléfono: la app no pide permiso de Internet, y la compilación falla si alguna
 | **Importar** | Galería por fechas, archivos del teléfono y contenido compartido desde otras apps. |
 | **Ajustes** | Valores para proyectos nuevos, exportación, galería, almacenamiento, límites de WhatsApp y licencias. |
 
-El editor separa el lienzo, las herramientas y la línea de tiempo. Cada tipo de contenido tiene su color y su dibujo:
+Los originales se copian sin tocarlos: la parte elegida, los recortes, la velocidad, los fotogramas quitados y los fondos
+eliminados se pueden cambiar o deshacer después.
 
-- **Violeta**, con miniaturas: imágenes, GIF y video.
-- **Rosa**, con forma de onda: sonido.
-- **Ámbar**: texto, formas y dibujos.
+Los stickers toman el nombre de su paquete. Desde un paquete, **+** abre la galería: la foto elegida pasa por el editor y
+queda guardada en ese paquete.
 
-Al importar un video con sonido, el audio pasa a su propia pista. Los originales se copian sin tocarlos: recortes,
-velocidad, fotogramas quitados y fondos eliminados se pueden cambiar o deshacer después.
+## Elegir la parte de un video
+
+La app no es un editor de video: de cada video se usa un solo rango, por ejemplo del segundo 3 al 4.
+
+- Una barra muestra el video entero. Se arrastran el inicio y el fin, y la imagen enseña el fotograma exacto. Al abrir un
+  video largo están elegidos sus primeros 10 s.
+- **Mantener pulsado un extremo** amplía la barra a unos 2 s alrededor de ese punto, para afinar en milisegundos. Al
+  soltar vuelve a verse entera.
+- El sonido del video sigue siempre a la parte elegida. Una canción o una grabación tienen su propia barra, igual.
+- Si se añaden varios videos o imágenes van uno detrás de otro, cada uno con su barra.
+
+## Quitar el fondo
+
+Se hace en el teléfono, sin conexión, y solo cuando se pide: **Quitar fondo** abre la imagen tal como está, y el botón
+**Quitar el fondo** detecta lo principal, también con fondos complejos. Después se elige cuánto:
+
+- **Fuerza**: cuánto se quita de las zonas dudosas.
+- **Borde** y **Suavidad**: mueven el contorno hacia dentro o hacia fuera, y lo difuminan hacia dentro.
+- **Solo lo principal**: deja una sola persona u objeto.
+- **Varita**, **Borrar** y **Recuperar**: retoques a mano, solo en imágenes. Se conservan al mover los controles.
+- **PNG**: guarda la imagen recortada con transparencia.
+
+En un video los niveles se eligen sobre el fotograma que se ve y se aplican a todos. **Devolver el fondo al video** lo deja
+como estaba.
+
+Usa dos modelos: BiRefNet lite, preciso, que necesita alrededor de 1 GB de memoria libre, y U²-Net, rápido. El segundo se
+encarga de los videos, de los teléfonos con poca memoria y de las fotos en las que el primero no encuentra nada, como
+grupos grandes de personas.
+
+## Bordes
+
+En imágenes, GIF y videos, tengan fondo o no:
+
+- **Desvanecer**: un degradado hacia la transparencia, en todo el borde o solo por un lado. La barra decide cuánto entra.
+- **Borde**: el contorno blanco clásico de los stickers, con grosor y color ajustables. Rodea todo lo que se ve, también
+  textos y dibujos, y la imagen se encoge lo justo para que no quede cortado. Si un lado está desvanecido, el borde se
+  desvanece con él; si lo está todo el contorno, la imagen se funde con el borde.
 
 ## Sonido y límites de WhatsApp
 
@@ -70,9 +105,10 @@ cambia la base de datos (`AppDatabase`), hay que subir su versión y añadir una
 ## Pruebas
 
 ```sh
-./gradlew :core:model:test                       # línea de tiempo, límites, WebP, GIF y Ogg Opus
+./gradlew :core:model:test                       # rangos, línea de tiempo, límites, WebP, GIF y Ogg Opus
 ./gradlew :core:media:connectedDebugAndroidTest  # motor: decodificar, componer y exportar (necesita emulador)
-./gradlew :app:connectedDebugAndroidTest         # guardado, paquetes y lo que lee WhatsApp (necesita emulador)
+./gradlew :core:media:testDebugUnitTest           # controles del recorte de fondos
+./gradlew :app:connectedDebugAndroidTest         # rangos, guardado, paquetes y lo que lee WhatsApp (necesita emulador)
 ```
 
 Las pruebas de `:app` leen los paquetes como lo haría WhatsApp y aplican las reglas de su validador público. No
@@ -84,7 +120,7 @@ El desarrollo se ha probado en emuladores con Android 14. Falta confirmar:
 
 - Añadir un paquete a WhatsApp y oír el sonido al tocar el sticker, también desde el teléfono de quien lo recibe.
 - Los colores de los videos: en el emulador algunos tonos varían un poco respecto al original.
-- El rendimiento al quitar el fondo de videos largos.
+- El tiempo y la memoria al quitar el fondo de fotos con el modelo preciso, y el rendimiento con videos largos.
 
 ## Estructura
 
@@ -98,8 +134,8 @@ El desarrollo se ha probado en emuladores con Android 14. Falta confirmar:
 
 ## Licencias de terceros
 
-Los textos están en [licenses](licenses) y en Ajustes, dentro de la app: U²-Net para recortar fondos (Apache 2.0), ONNX
-Runtime (MIT), las tipografías Figtree, Anton, Bangers, Bebas Neue, Fredoka y Pacifico (SIL OFL), y AndroidX, Media3,
+Los textos están en [licenses](licenses) y en Ajustes, dentro de la app: BiRefNet (MIT) y U²-Net (Apache 2.0) para
+recortar fondos, ONNX Runtime (MIT), las tipografías Figtree, Anton, Bangers, Bebas Neue, Fredoka y Pacifico (SIL OFL), y AndroidX, Media3,
 Kotlin y Coil (Apache 2.0).
 
 BlakeStickerAudio no está afiliada a WhatsApp.

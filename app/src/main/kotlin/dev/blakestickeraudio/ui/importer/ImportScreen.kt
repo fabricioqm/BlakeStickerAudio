@@ -138,15 +138,16 @@ private fun accessTo(context: Context, sounds: Boolean): Access {
 fun ImportScreen(
     purpose: ImportPurpose, columns: Int, onOpenProject: (String) -> Unit, onPicked: (List<Picked>) -> Unit, onMessage: (String) -> Unit,
     modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, incoming: List<Uri> = emptyList(), onIncomingHandled: () -> Unit = {},
+    /** Pack for the sticker that will be created. */
+    packId: String? = null,
 ) {
-    val model = graphViewModel("import-$purpose") { graph, context -> ImportViewModel(graph, context, purpose) }
+    val model = graphViewModel("import-$purpose-$packId") { graph, context -> ImportViewModel(graph, context, purpose, packId) }
     val context = LocalContext.current
     val filter by model.filter.collectAsStateWithLifecycle()
     val entries by model.entries.collectAsStateWithLifecycle()
     val selection by model.selection.collectAsStateWithLifecycle()
     val work by model.work.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
-    val toTrim by model.toTrim.collectAsStateWithLifecycle()
     val toDecide by model.toDecide.collectAsStateWithLifecycle()
     val sounds = filter == GalleryFilter.SOUNDS
     var access by remember(sounds) { mutableStateOf(accessTo(context, sounds)) }
@@ -170,20 +171,17 @@ fun ImportScreen(
         model.permissionsChanged(access != Access.NONE)
     }
 
-    fun use(choices: List<Choice>) = model.proceed(choices) { picks ->
-        if (purpose.createsProject) model.decide(choices, picks, onOpenProject) else onPicked(picks)
-    }
+    fun use(choices: List<Choice>) = if (purpose.createsProject) model.decide(choices, onOpenProject) else onPicked(choices.map { Picked(it.uri) })
 
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
-            model.proceedWith(uris.take(if (purpose.multiple) ImportViewModel.MAX_FILES else 1)) { picks ->
-                if (purpose.createsProject) model.create(modeFor(purpose, context, uris), picks, onOpenProject) else onPicked(picks)
-            }
+            val picks = uris.take(if (purpose.multiple) ImportViewModel.MAX_FILES else 1).map(::Picked)
+            if (purpose.createsProject) model.create(modeFor(purpose, context, uris), picks, onOpenProject) else onPicked(picks)
         }
     }
     LaunchedEffect(incoming) {
         if (incoming.isNotEmpty()) {
-            model.proceedWith(incoming) { picks -> model.create(modeFor(purpose, context, incoming), picks, onOpenProject) }
+            model.create(modeFor(purpose, context, incoming), incoming.map(::Picked), onOpenProject)
             onIncomingHandled()
         }
     }
@@ -191,7 +189,7 @@ fun ImportScreen(
 
     Box(modifier.fillMaxSize().background(Studio.Background)) {
         Column(Modifier.fillMaxSize()) {
-            TopBar(purpose.title, onBack = onBack) {
+            TopBar(if (packId != null) "Añadir al paquete" else purpose.title, onBack = onBack) {
                 RoundAction(Icons.Rounded.FolderOpen, "Buscar en archivos", { files.launch(mimeTypes(purpose)) })
             }
             if (purpose.filters.size > 1) {
@@ -258,9 +256,6 @@ fun ImportScreen(
             }
         }
 
-        toTrim?.let { choice ->
-            SegmentPicker(choice, onCancel = model::cancelTrim, onDone = { from, to -> model.trimmed(choice, from, to) })
-        }
         work?.let { ProgressOverlay(it.title, it.progress, Modifier.fillMaxSize(), onCancel = model::cancelWork) }
     }
 

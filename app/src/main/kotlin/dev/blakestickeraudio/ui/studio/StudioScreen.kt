@@ -71,7 +71,7 @@ fun StudioScreen(onOpenProject: (String) -> Unit, onPick: (ImportPurpose) -> Uni
                 { onPick(ImportPurpose.STATIC) }, { blank(ProjectMode.STATIC) },
             ) { StillArt() }
             ModeCard(
-                "Sticker animado y multimedia", "Con GIF, videos o varias imágenes, y el sonido que quieras en su propia pista.", "GIF, MP4, WebM, WebP, imágenes y audio",
+                "Sticker animado y multimedia", "Con GIF, videos o varias imágenes, y el sonido que quieras.", "GIF, MP4, WebM, WebP, imágenes y audio",
                 "Elegir archivos", { onPick(ImportPurpose.ANIMATED) }, { blank(ProjectMode.ANIMATED) },
             ) { TracksArt() }
             projects.firstOrNull()?.let {

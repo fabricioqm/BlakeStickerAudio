@@ -170,7 +170,7 @@ class ExportViewModel(private val graph: Graph, private val context: Context, va
                 )
                 val pack = packId ?: newPack?.trim()?.ifEmpty { null }?.let { graph.library.createPack(it, graph.settings.current().publisher) }
                 if (pack != null) graph.library.addToPack(pack, listOf(sticker.id))
-                val saved = current.copy(stickerId = sticker.id)
+                val saved = current.copy(stickerId = sticker.id, packId = pack ?: current.packId)
                 graph.projects.save(saved)
                 project = saved
                 existing = sticker

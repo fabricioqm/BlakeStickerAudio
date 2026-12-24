@@ -90,8 +90,8 @@ fun SettingsScreen(onMessage: (String) -> Unit) {
             SectionTitle("Proyectos nuevos")
             Group {
                 SwitchRow(
-                    "Separar el audio de los videos", settings.separateAudio, { on -> change { it.copy(separateAudio = on) } },
-                    detail = "Crea una pista de sonido aparte al importar. También se puede extraer después.",
+                    "Incluir el sonido de los videos", settings.separateAudio, { on -> change { it.copy(separateAudio = on) } },
+                    detail = "También se puede quitar o añadir después en cada sticker.",
                 )
                 Text("Fotogramas por segundo", style = MaterialTheme.typography.titleMedium)
                 ChoiceRow(listOf(10, 12, 15, 20, 24, 30), settings.fps, { "$it" }, { fps -> change { it.copy(fps = fps) } })
@@ -175,7 +175,8 @@ private class License(val name: String, val kind: String, val file: String)
 
 private val LICENSES = listOf(
     License("AndroidX, Media3, Kotlin y Coil", "Apache 2.0", "U-2-Net-Apache-2.0.txt"),
-    License("U²-Net, recorte de fondos", "Apache 2.0", "U-2-Net-Apache-2.0.txt"),
+    License("U²-Net, recorte rápido de fondos", "Apache 2.0", "U-2-Net-Apache-2.0.txt"),
+    License("BiRefNet, recorte preciso de fondos", "MIT", "BiRefNet-MIT.txt"),
     License("ONNX Runtime", "MIT", "ONNXRuntime-MIT.txt"),
     License("Figtree", "SIL Open Font License", "figtree-OFL.txt"),
     License("Anton", "SIL Open Font License", "anton-OFL.txt"),

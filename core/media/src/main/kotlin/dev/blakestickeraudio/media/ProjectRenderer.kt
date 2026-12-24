@@ -5,6 +5,7 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ComposeShader
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -13,11 +14,14 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import dev.blakestickeraudio.codec.EdgeFade
 import dev.blakestickeraudio.codec.Outline
 import dev.blakestickeraudio.model.ColorAdjust
 import dev.blakestickeraudio.model.CropShape
 import dev.blakestickeraudio.model.CropSpec
 import dev.blakestickeraudio.model.DrawingLayer
+import dev.blakestickeraudio.model.FadeSide
+import dev.blakestickeraudio.model.FadeSpec
 import dev.blakestickeraudio.model.ImageLayer
 import dev.blakestickeraudio.model.Layer
 import dev.blakestickeraudio.model.MotionFrame
@@ -36,6 +40,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -44,10 +49,25 @@ import kotlin.math.sin
  */
 class ProjectRenderer(private val assets: RenderAssets) {
     private var content: Bitmap? = null
+    private var part: Bitmap? = null
     private var border: Bitmap? = null
     private var outline: Outline? = null
     private var alphaIn = ByteArray(0)
     private var alphaOut = ByteArray(0)
+    private var alphaPart = ByteArray(0)
+
+    /** Picture of the clip at the instant being drawn, which the border may need several times. */
+    private var frame: Bitmap? = null
+
+    private enum class Look {
+        PICTURE,
+
+        /** Without fades. */
+        SHAPE,
+
+        /** Only the opacity that the fade gives to each point, also outside the picture. */
+        FADE,
+    }
 
     /**
      * @param out bitmap with the proportions of the project's canvas
@@ -58,18 +78,29 @@ class ProjectRenderer(private val assets: RenderAssets) {
         val canvas = Canvas(out)
         project.canvas.background?.let { if (background) canvas.drawColor(it) }
         if (!project.outline.enabled || project.outline.width <= 0f) {
+            frame = null
             drawContent(project, timeUs, canvas, out.width, out.height)
+            frame = null
             return
         }
-        val picture = content?.takeIf { it.width == out.width && it.height == out.height }?.also { it.eraseColor(0) }
-            ?: Bitmap.createBitmap(out.width, out.height, Bitmap.Config.ARGB_8888).also { content = it }
+        frame = null
+        val picture = blank(content, out).also { content = it }
         drawContent(project, timeUs, Canvas(picture), out.width, out.height)
         val radius = project.outline.width * out.width / project.canvas.width
-        canvas.drawBitmap(grow(picture, radius), 0f, 0f, Paint().apply { color = project.outline.color })
+        canvas.drawBitmap(borderOf(project, timeUs, picture, radius), 0f, 0f, Paint().apply { color = project.outline.color })
         canvas.drawBitmap(picture, 0f, 0f, null)
+        frame = null
     }
 
-    private fun grow(picture: Bitmap, radius: Float): Bitmap {
+    private fun blank(reused: Bitmap?, like: Bitmap): Bitmap =
+        reused?.takeIf { it.width == like.width && it.height == like.height }?.also { it.eraseColor(0) }
+            ?: Bitmap.createBitmap(like.width, like.height, Bitmap.Config.ARGB_8888)
+
+    /**
+     * Opacity of the border, which is drawn under the [picture]. It follows the shape that pictures have without their
+     * fade: one that fades all around melts into the border, and one that fades towards a side takes the border with it.
+     */
+    private fun borderOf(project: StickerProject, timeUs: Long, picture: Bitmap, radius: Float): Bitmap {
         val w = picture.width
         val h = picture.height
         val mask = border?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8).also {
@@ -77,27 +108,74 @@ class ProjectRenderer(private val assets: RenderAssets) {
             outline = Outline(w, h)
             alphaIn = ByteArray(w * h)
             alphaOut = ByteArray(w * h)
+            alphaPart = ByteArray(w * h)
         }
-        val alpha = picture.extractAlpha()
-        val stride = alpha.rowBytes
-        if (stride == w) {
-            alpha.copyPixelsToBuffer(ByteBuffer.wrap(alphaIn))
-        } else {
-            val rows = ByteArray(stride * h)
-            alpha.copyPixelsToBuffer(ByteBuffer.wrap(rows))
-            for (y in 0 until h) rows.copyInto(alphaIn, y * w, y * stride, y * stride + w)
+        val outline = outline!!
+        val fades = fadesAt(project, timeUs)
+        if (fades.isEmpty()) {
+            readAlpha(picture, alphaIn)
+            outline.grow(alphaIn, radius, alphaOut)
+            Masks.write(mask, alphaOut)
+            return mask
         }
-        alpha.recycle()
-        outline!!.grow(alphaIn, radius, alphaOut)
+        fun draw(look: Look, shows: (String) -> Boolean) {
+            val drawn = blank(part, picture).also { part = it }
+            drawContent(project, timeUs, Canvas(drawn), w, h, look, shows)
+            readAlpha(drawn, alphaIn)
+        }
+        val towardsSide = fades.filterValues { it.side != FadeSide.ALL }.keys
+        draw(Look.SHAPE) { it !in towardsSide }
+        outline.grow(alphaIn, radius, alphaOut)
+        for (id in towardsSide) {
+            draw(Look.SHAPE) { it == id }
+            outline.grow(alphaIn, radius, alphaPart)
+            draw(Look.FADE) { it == id }
+            for (i in alphaOut.indices) {
+                val opacity = (alphaPart[i].toInt() and 0xFF) * (alphaIn[i].toInt() and 0xFF) / 255
+                if (opacity > (alphaOut[i].toInt() and 0xFF)) alphaOut[i] = opacity.toByte()
+            }
+        }
+        if (towardsSide.isNotEmpty()) {
+            // Under a picture that is vanishing, only what it lacks: otherwise it would turn white before disappearing.
+            readAlpha(picture, alphaIn)
+            for (i in alphaOut.indices) {
+                val wanted = alphaOut[i].toInt() and 0xFF
+                val present = alphaIn[i].toInt() and 0xFF
+                alphaOut[i] = if (wanted <= present) 0 else ((wanted - present) * 255 / (255 - present)).toByte()
+            }
+        }
         Masks.write(mask, alphaOut)
         return mask
     }
 
-    private fun drawContent(project: StickerProject, timeUs: Long, canvas: Canvas, width: Int, height: Int) {
+    private fun fadesAt(project: StickerProject, timeUs: Long): Map<String, FadeSpec> = buildMap {
+        Timeline.locate(project, timeUs)?.clip?.let { put(it.id, it.fade) }
+        for (layer in Timeline.visibleLayers(project, timeUs)) if (layer is ImageLayer) put(layer.id, layer.fade)
+    }.filterValues { it.amount > 0f }
+
+    private fun readAlpha(picture: Bitmap, into: ByteArray) {
+        val w = picture.width
+        val alpha = picture.extractAlpha()
+        val stride = alpha.rowBytes
+        if (stride == w) {
+            alpha.copyPixelsToBuffer(ByteBuffer.wrap(into))
+        } else {
+            val rows = ByteArray(stride * picture.height)
+            alpha.copyPixelsToBuffer(ByteBuffer.wrap(rows))
+            for (y in 0 until picture.height) rows.copyInto(into, y * w, y * stride, y * stride + w)
+        }
+        alpha.recycle()
+    }
+
+    private fun drawContent(
+        project: StickerProject, timeUs: Long, canvas: Canvas, width: Int, height: Int,
+        look: Look = Look.PICTURE, shows: (String) -> Boolean = { true },
+    ) {
         val unit = width / project.canvas.width
-        Timeline.locate(project, timeUs)?.let { drawClip(project, it.clip, it.sourceUs, canvas, width, height) }
+        Timeline.locate(project, timeUs)?.let { if (shows(it.clip.id)) drawClip(project, it.clip, it.sourceUs, canvas, width, height, look) }
         val cycle = Timeline.cycleUs(project)
         for (layer in Timeline.visibleLayers(project, timeUs)) {
+            if (!shows(layer.id)) continue
             val motion = MotionFrame.at(layer.motion, timeUs % cycle, cycle)
             val t = layer.transform
             canvas.save()
@@ -105,40 +183,53 @@ class ProjectRenderer(private val assets: RenderAssets) {
             canvas.rotate(t.rotation + motion.rotation)
             val scale = unit * t.scale * motion.scale
             canvas.scale(if (t.flipH) -scale else scale, if (t.flipV) -scale else scale)
-            drawLayer(project, layer, layer.opacity * motion.alpha, canvas, scale)
+            drawLayer(project, layer, layer.opacity * motion.alpha, canvas, scale, look)
             canvas.restore()
         }
     }
 
-    private fun drawClip(project: StickerProject, clip: VisualClip, sourceUs: Long, canvas: Canvas, width: Int, height: Int) {
+    private fun drawClip(project: StickerProject, clip: VisualClip, sourceUs: Long, canvas: Canvas, width: Int, height: Int, look: Look) {
         val source = project.source(clip.sourceId) ?: return
         val size = Layout.clipSize(project, clip) ?: return
         val unit = width / project.canvas.width
         // Longest side the whole source needs so that the visible part is not enlarged.
         val drawn = max(size.width / clip.crop.width, size.height / clip.crop.height) * unit * clip.transform.scale
-        val picture = assets.clipPicture(project, clip, sourceUs, ceil(drawn).toInt().coerceIn(16, max(source.width, source.height).coerceAtLeast(16)))
+        val picture = frame
+            ?: assets.clipPicture(project, clip, sourceUs, ceil(drawn).toInt().coerceIn(16, max(source.width, source.height).coerceAtLeast(16)))
             ?: return
+        frame = picture
         val t = clip.transform
         canvas.save()
         canvas.translate(t.cx * width, t.cy * height)
         canvas.rotate(t.rotation)
         val scale = unit * t.scale
         canvas.scale(if (t.flipH) -scale else scale, if (t.flipV) -scale else scale)
-        drawPicture(canvas, picture, clip.crop, size.width, size.height, clip.adjust, clip.opacity)
+        drawPicture(canvas, picture, clip.crop, size.width, size.height, clip.adjust, clip.opacity, clip.fade.seen(t), look)
         canvas.restore()
     }
 
     private fun drawPicture(
-        canvas: Canvas, picture: Bitmap, crop: CropSpec, width: Float, height: Float, adjust: ColorAdjust, opacity: Float,
+        canvas: Canvas, picture: Bitmap, crop: CropSpec, width: Float, height: Float, adjust: ColorAdjust, opacity: Float, fade: FadeSpec,
+        look: Look = Look.PICTURE,
     ) {
         val area = RectF(-width / 2, -height / 2, width / 2, height / 2)
+        val opacities = if (fade.amount <= 0f || look == Look.SHAPE) null else {
+            val mask = fadeMask(picture, crop, width, height, fade)
+            BitmapShader(mask, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setLocalMatrix(Matrix().apply { setRectToRect(RectF(0f, 0f, mask.width.toFloat(), mask.height.toFloat()), area, Matrix.ScaleToFit.FILL) })
+            }
+        }
+        if (look == Look.FADE) {
+            canvas.drawPaint(Paint(Paint.FILTER_BITMAP_FLAG).apply { shader = opacities })
+            return
+        }
         val shader = BitmapShader(picture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         val kept = RectF(
             crop.left * picture.width, crop.top * picture.height, crop.right * picture.width, crop.bottom * picture.height,
         )
         shader.setLocalMatrix(Matrix().apply { setRectToRect(kept, area, Matrix.ScaleToFit.FILL) })
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        paint.shader = shader
+        paint.shader = if (opacities == null) shader else ComposeShader(shader, opacities, PorterDuff.Mode.DST_IN)
         paint.alpha = (opacity * 255).toInt()
         if (!adjust.isNeutral) paint.colorFilter = ColorMatrixColorFilter(matrixOf(adjust))
         when (crop.shape) {
@@ -148,7 +239,42 @@ class ProjectRenderer(private val assets: RenderAssets) {
         }
     }
 
-    private fun drawLayer(project: StickerProject, layer: Layer, opacity: Float, canvas: Canvas, scale: Float) {
+    /** The fade is smooth, so it is calculated small and enlarged. */
+    private fun fadeMask(picture: Bitmap, crop: CropSpec, width: Float, height: Float, fade: FadeSpec): Bitmap {
+        val scale = FADE_SIDE / max(width, height)
+        val w = max(8, (width * scale).roundToInt())
+        val h = max(8, (height * scale).roundToInt())
+        return fades.getOrPut(Fade(picture.generationId, crop, fade, w, h)) {
+            val small = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(small)
+            canvas.translate(w / 2f, h / 2f)
+            drawPicture(canvas, picture, crop, w.toFloat(), h.toFloat(), ColorAdjust(), 1f, FadeSpec())
+            val pixels = IntArray(w * h)
+            small.getPixels(pixels, 0, w, 0, 0, w, h)
+            val mask = EdgeFade.mask(ByteArray(pixels.size) { (pixels[it] ushr 24).toByte() }, w, h, fade)
+            for (i in pixels.indices) pixels[i] = mask[i].toInt() shl 24
+            small.setPixels(pixels, 0, w, 0, 0, w, h)
+            small
+        }
+    }
+
+    private data class Fade(val picture: Int, val crop: CropSpec, val fade: FadeSpec, val width: Int, val height: Int)
+
+    /** A still picture is drawn many times with the same fade. */
+    private val fades = object : LinkedHashMap<Fade, Bitmap>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<Fade, Bitmap>) = size > 6
+    }
+
+    /** The side is chosen as the picture is seen, also when it is flipped. */
+    private fun FadeSpec.seen(transform: Transform) = when {
+        transform.flipH && side == FadeSide.LEFT -> copy(side = FadeSide.RIGHT)
+        transform.flipH && side == FadeSide.RIGHT -> copy(side = FadeSide.LEFT)
+        transform.flipV && side == FadeSide.TOP -> copy(side = FadeSide.BOTTOM)
+        transform.flipV && side == FadeSide.BOTTOM -> copy(side = FadeSide.TOP)
+        else -> this
+    }
+
+    private fun drawLayer(project: StickerProject, layer: Layer, opacity: Float, canvas: Canvas, scale: Float, look: Look) {
         if (opacity <= 0f) return
         // Layers made of several strokes become transparent as a whole, not piece by piece.
         val grouped = opacity < 1f && layer !is ImageLayer
@@ -163,7 +289,7 @@ class ProjectRenderer(private val assets: RenderAssets) {
                 if (source != null) {
                     val side = ceil(max(size.width / layer.crop.width, size.height / layer.crop.height) * scale).toInt().coerceAtLeast(16)
                     assets.layerPicture(project, layer, side)?.let {
-                        drawPicture(canvas, it, layer.crop, size.width, size.height, ColorAdjust(), opacity)
+                        drawPicture(canvas, it, layer.crop, size.width, size.height, ColorAdjust(), opacity, layer.fade.seen(layer.transform), look)
                     }
                 }
             }
@@ -213,6 +339,7 @@ class ProjectRenderer(private val assets: RenderAssets) {
     }
 
     companion object {
+        private const val FADE_SIDE = 256f
         private val clear = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
 
         /** Also used by the drawing tool while the finger is still on the screen. */

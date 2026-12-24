@@ -45,20 +45,19 @@ import androidx.compose.material.icons.rounded.BorderStyle
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.FlipToFront
 import androidx.compose.material.icons.rounded.FormatColorText
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Gradient
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.HistoryToggleOff
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowLeft
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowRight
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -74,6 +73,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,7 +96,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.blakestickeraudio.data.newId
 import dev.blakestickeraudio.design.ActionRow
-import dev.blakestickeraudio.design.ConfirmDialog
 import dev.blakestickeraudio.design.EmptyState
 import dev.blakestickeraudio.design.MainButton
 import dev.blakestickeraudio.design.ProgressOverlay
@@ -106,12 +105,14 @@ import dev.blakestickeraudio.design.Studio
 import dev.blakestickeraudio.design.TextDialog
 import dev.blakestickeraudio.design.ToolButton
 import dev.blakestickeraudio.design.checkerboard
+import dev.blakestickeraudio.model.FadeSpec
 import dev.blakestickeraudio.model.DrawingLayer
 import dev.blakestickeraudio.model.ImageLayer
 import dev.blakestickeraudio.model.PreviewBackground
 import dev.blakestickeraudio.model.SourceKind
 import dev.blakestickeraudio.model.TextLayer
 import dev.blakestickeraudio.model.Transform
+import dev.blakestickeraudio.model.clipOf
 import dev.blakestickeraudio.ui.graphViewModel
 import dev.blakestickeraudio.ui.importer.ImportPurpose
 import dev.blakestickeraudio.ui.importer.Picked
@@ -129,7 +130,6 @@ fun EditorScreen(
     var leaving by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var choosingSound by remember { mutableStateOf(false) }
-    var removingBackground by remember { mutableStateOf(false) }
     val drawing = remember(model.panel == EditorPanel.DRAW) { if (model.panel == EditorPanel.DRAW) DrawingState() else null }
     val context = LocalContext.current
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -211,9 +211,9 @@ fun EditorScreen(
                     } else {
                         Column(Modifier.background(Studio.Surface).navigationBarsPadding()) {
                             if (model.isAnimated) {
-                                TimelineView(model, { onPick(ImportPurpose.VISUAL) }, { choosingSound = true }, Modifier.fillMaxWidth().height(188.dp))
+                                RangeSection(model, { choosingSound = true })
                             }
-                            Tools(model, onPick, { choosingSound = true }) { removingBackground = true }
+                            Tools(model, onPick)
                         }
                     }
                 }
@@ -231,10 +231,17 @@ fun EditorScreen(
     }
     if (choosingSound) {
         Sheet({ choosingSound = false }, "Añadir sonido") {
+            val shown = model.shownClip?.takeIf { it.source.hasAudio && it.source.kind == SourceKind.VIDEO }
+            if (shown != null && project?.audio?.none { project.clipOf(it)?.id == shown.clip.id } == true) {
+                ActionRow(Icons.Rounded.Movie, "El del video", {
+                    choosingSound = false
+                    model.addSoundOf(shown.clip, shown.source)
+                }, detail = "Sigue siempre a la parte que elijas")
+            }
             ActionRow(Icons.Rounded.LibraryMusic, "De tu teléfono", {
                 choosingSound = false
                 onPick(ImportPurpose.AUDIO)
-            }, detail = "Una canción, una nota de voz o el sonido de cualquier video")
+            }, detail = "Una canción, una nota de voz o el sonido de otro video")
             ActionRow(Icons.Rounded.Mic, "Grabar con el micrófono", {
                 choosingSound = false
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -242,20 +249,8 @@ fun EditorScreen(
                 } else {
                     microphone.launch(Manifest.permission.RECORD_AUDIO)
                 }
-            }, detail = "Se añade en la posición del cursor")
+            }, detail = "Tu voz o cualquier sonido de alrededor")
         }
-    }
-    val chosen = model.selection as? Selection.Clip
-    if (removingBackground && chosen != null) {
-        ConfirmDialog(
-            "Quitar el fondo", "Se analiza cada fotograma en tu teléfono, sin conexión. Puede tardar un poco; el original no cambia.", "Quitar fondo",
-            { removingBackground = false },
-            {
-                removingBackground = false
-                model.removeBackground(chosen.clip, chosen.source)
-            },
-            danger = false,
-        )
     }
 }
 
@@ -306,22 +301,36 @@ private class Tool(val icon: ImageVector, val label: String, val tint: Color = S
 
 /** Tools for what is selected. With nothing selected, those for the whole sticker. */
 @Composable
-private fun Tools(model: EditorViewModel, onPick: (ImportPurpose) -> Unit, onSound: () -> Unit, onRemoveBackground: () -> Unit) {
+private fun Tools(model: EditorViewModel, onPick: (ImportPurpose) -> Unit) {
     val project = model.project ?: return
     val animated = model.isAnimated
     fun open(panel: EditorPanel): () -> Unit = { model.panel = panel }
     val delete = Tool(Icons.Rounded.DeleteOutline, "Eliminar", Studio.Danger) { model.deleteSelected() }
     val duplicate = Tool(Icons.Rounded.ContentCopy, "Duplicar") { model.duplicateSelected() }
     val position = Tool(Icons.Rounded.OpenWith, "Posición", onClick = open(EditorPanel.POSITION))
-    val split = Tool(Icons.Rounded.ContentCut, "Dividir") { model.splitSelected() }
+    val border = Tool(Icons.Rounded.BorderStyle, "Borde", if (project.outline.enabled) Studio.VioletBright else Studio.Text) { model.openOutline() }
+    fun fade(id: String, fade: FadeSpec) = Tool(Icons.Rounded.Gradient, "Desvanecer", if (fade.amount > 0f) Studio.VioletBright else Studio.Text) {
+        model.select(id)
+        model.panel = EditorPanel.FADE
+    }
+    fun background(id: String, removed: Boolean) = Tool(Icons.Rounded.AutoFixHigh, "Quitar fondo", if (removed) Studio.VioletBright else Studio.Text) {
+        model.pause()
+        model.fullEditor = FullEditor.Background(id)
+    }
+    fun crop(id: String) = Tool(Icons.Rounded.Crop, "Recortar") { model.fullEditor = FullEditor.Crop(id) }
+    val onScreen by remember(model) { derivedStateOf { model.shownClip?.clip } }
 
     val chosen = model.selection
     val tools: List<Tool> = when (chosen) {
         null -> buildList {
-            if (animated) {
-                add(Tool(Icons.Rounded.AddPhotoAlternate, "Añadir", Studio.VioletBright) { onPick(ImportPurpose.VISUAL) })
-                add(Tool(Icons.Rounded.GraphicEq, "Sonido", Studio.Sound, onClick = onSound))
+            // The picture has its tools at hand without having to guess that it must be touched first.
+            onScreen?.let {
+                add(background(it.id, it.maskFile != null || it.frameMasksFile != null))
+                add(crop(it.id))
+                add(fade(it.id, it.fade))
+                add(border)
             }
+            if (animated) add(Tool(Icons.Rounded.AddPhotoAlternate, "Añadir", Studio.VioletBright) { onPick(ImportPurpose.VISUAL) })
             add(Tool(Icons.Rounded.TextFields, "Texto", Studio.Graphics) {
                 model.addLayer(TextLayer(newId(), "Texto", Transform(cy = 0.8f)))
                 model.panel = EditorPanel.STYLE
@@ -331,7 +340,7 @@ private fun Tools(model: EditorViewModel, onPick: (ImportPurpose) -> Unit, onSou
             }
             add(Tool(Icons.Rounded.Category, "Elementos", Studio.Graphics, onClick = open(EditorPanel.SHAPES)))
             add(Tool(Icons.Rounded.Brush, "Dibujar", Studio.Graphics, onClick = open(EditorPanel.DRAW)))
-            add(Tool(Icons.Rounded.BorderStyle, "Borde", onClick = open(EditorPanel.OUTLINE)))
+            if (onScreen == null) add(border)
             if (animated) add(Tool(Icons.Rounded.Repeat, "Bucle y FPS", onClick = open(EditorPanel.ANIMATION)))
             add(Tool(Icons.Rounded.AspectRatio, "Lienzo", onClick = open(EditorPanel.CANVAS)))
         }
@@ -339,30 +348,18 @@ private fun Tools(model: EditorViewModel, onPick: (ImportPurpose) -> Unit, onSou
         is Selection.Clip -> buildList {
             val clip = chosen.clip
             val still = chosen.source.kind == SourceKind.IMAGE
-            if (animated) {
-                add(split)
-                if (still) add(Tool(Icons.Rounded.Timer, "Duración", onClick = open(EditorPanel.DURATION)))
-                if (!still) {
-                    add(Tool(Icons.Rounded.Speed, "Velocidad", onClick = open(EditorPanel.SPEED)))
-                    add(Tool(Icons.Rounded.GridView, "Fotogramas") { model.fullEditor = FullEditor.Frames(clip.id) })
-                }
-            }
-            add(Tool(Icons.Rounded.Crop, "Recortar") { model.fullEditor = FullEditor.Crop(clip.id) })
-            if (still) {
-                add(Tool(Icons.Rounded.AutoFixHigh, "Quitar fondo", if (clip.maskFile != null) Studio.VioletBright else Studio.Text) { model.fullEditor = FullEditor.Background(clip.id) })
-            } else if (clip.frameMasksFile == null) {
-                add(Tool(Icons.Rounded.AutoFixHigh, "Quitar fondo", onClick = onRemoveBackground))
-            } else {
-                add(Tool(Icons.Rounded.AutoFixHigh, "Con fondo", Studio.VioletBright) { model.updateClip(clip.id) { it.copy(frameMasksFile = null) } })
-            }
+            add(background(clip.id, clip.maskFile != null || clip.frameMasksFile != null))
+            add(crop(clip.id))
+            add(fade(clip.id, clip.fade))
+            add(border)
+            if (animated) add(if (still) Tool(Icons.Rounded.Timer, "Duración", onClick = open(EditorPanel.DURATION)) else Tool(Icons.Rounded.Speed, "Velocidad", onClick = open(EditorPanel.SPEED)))
             add(position)
             add(Tool(Icons.Rounded.Tune, "Ajustes", onClick = open(EditorPanel.COLOR)))
-            if (chosen.source.kind == SourceKind.VIDEO) {
-                if (chosen.source.hasAudio) add(Tool(Icons.Rounded.GraphicEq, "Extraer audio", Studio.Sound) { model.extractAudio(clip, chosen.source) })
-                if (chosen.source.durationUs > 1_000_000) add(Tool(Icons.Rounded.HistoryToggleOff, "Otro tramo") { model.fullEditor = FullEditor.Segment(clip.id) })
-            }
             if (animated) {
-                if (!still) add(Tool(Icons.Rounded.SwapHoriz, "Invertir", if (clip.reversed) Studio.VioletBright else Studio.Text) { model.updateClip(clip.id) { it.copy(reversed = !it.reversed) } })
+                if (!still) {
+                    add(Tool(Icons.Rounded.SwapHoriz, "Invertir", if (clip.reversed) Studio.VioletBright else Studio.Text) { model.updateClip(clip.id) { it.copy(reversed = !it.reversed) } })
+                    add(Tool(Icons.Rounded.GridView, "Fotogramas") { model.fullEditor = FullEditor.Frames(clip.id) })
+                }
                 if (project.clips.size > 1) {
                     val index = project.clips.indexOfFirst { it.id == clip.id }
                     add(Tool(Icons.Rounded.KeyboardDoubleArrowLeft, "Antes", enabled = index > 0) { model.moveSelected(-1) })
@@ -377,8 +374,10 @@ private fun Tools(model: EditorViewModel, onPick: (ImportPurpose) -> Unit, onSou
             val layer = chosen.layer
             if (layer is TextLayer) add(Tool(Icons.Rounded.FormatColorText, "Editar", Studio.Graphics, onClick = open(EditorPanel.STYLE)))
             if (layer is ImageLayer) {
-                add(Tool(Icons.Rounded.Crop, "Recortar") { model.fullEditor = FullEditor.Crop(layer.id) })
-                add(Tool(Icons.Rounded.AutoFixHigh, "Quitar fondo", if (layer.maskFile != null) Studio.VioletBright else Studio.Text) { model.fullEditor = FullEditor.Background(layer.id) })
+                add(background(layer.id, layer.maskFile != null))
+                add(crop(layer.id))
+                add(fade(layer.id, layer.fade))
+                add(border)
             } else if (layer !is TextLayer) {
                 add(Tool(Icons.Rounded.Brush, if (layer is DrawingLayer) "Color" else "Estilo", Studio.Graphics, onClick = open(EditorPanel.STYLE)))
             }
@@ -395,12 +394,11 @@ private fun Tools(model: EditorViewModel, onPick: (ImportPurpose) -> Unit, onSou
 
         is Selection.Sound -> buildList {
             val clip = chosen.clip
-            add(split)
             add(Tool(Icons.AutoMirrored.Rounded.VolumeUp, "Volumen", onClick = open(EditorPanel.VOLUME)))
             add(Tool(Icons.AutoMirrored.Rounded.VolumeOff, if (clip.muted) "Activar" else "Silenciar", if (clip.muted) Studio.Sound else Studio.Text) { model.updateAudio(clip.id) { it.copy(muted = !it.muted) } })
-            add(Tool(Icons.Rounded.Speed, "Velocidad", onClick = open(EditorPanel.SPEED)))
+            // The sound of the video goes at its speed.
+            if (project.clipOf(clip) == null) add(Tool(Icons.Rounded.Speed, "Velocidad", onClick = open(EditorPanel.SPEED)))
             add(Tool(Icons.Rounded.SwapVert, "Reemplazar") { onPick(ImportPurpose.REPLACE_AUDIO) })
-            add(duplicate)
             add(delete)
         }
     }

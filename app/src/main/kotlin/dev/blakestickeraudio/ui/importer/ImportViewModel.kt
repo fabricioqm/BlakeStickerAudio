@@ -1,6 +1,5 @@
 package dev.blakestickeraudio.ui.importer
 
-import android.media.MediaMetadataRetriever
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -24,14 +23,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Why the gallery was opened: it decides what can be chosen and what happens next. */
 enum class ImportPurpose(val title: String, val multiple: Boolean = true) {
     ANY("Importar"),
     STATIC("Elige una imagen"),
     ANIMATED("Elige tus archivos"),
-    VISUAL("Añadir a la pista visual"),
+    VISUAL("Añadir al sticker"),
     LAYER("Superponer imagen"),
     AUDIO("Añadir sonido"),
     REPLACE_AUDIO("Reemplazar sonido", multiple = false);
@@ -49,11 +47,10 @@ enum class ImportPurpose(val title: String, val multiple: Boolean = true) {
 
 enum class GalleryFilter(val label: String) { ALL("Todo"), IMAGES("Imágenes"), GIFS("GIF"), VIDEOS("Videos"), SOUNDS("Audio") }
 
-/** A chosen file, before knowing which part of it will be used. */
-data class Choice(val uri: Uri, val name: String, val kind: GalleryKind?, val durationMs: Long)
+data class Choice(val uri: Uri, val kind: GalleryKind)
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class ImportViewModel(private val graph: Graph, private val context: Context, val purpose: ImportPurpose) : ViewModel() {
+class ImportViewModel(private val graph: Graph, private val context: Context, val purpose: ImportPurpose, private val packId: String? = null) : ViewModel() {
     val filter = MutableStateFlow(purpose.filters.first())
     val selection = MutableStateFlow<List<Choice>>(emptyList())
 
@@ -65,14 +62,8 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
     val work = MutableStateFlow<Work?>(null)
     val message = MutableStateFlow<String?>(null)
 
-    /** Long videos waiting for the user to choose a part. */
-    val toTrim = MutableStateFlow<Choice?>(null)
     /** Waiting for the user to choose between a still and an animated sticker. */
     val toDecide = MutableStateFlow<List<Picked>?>(null)
-    private var ready = ArrayList<Picked>()
-    private var pending = ArrayDeque<Choice>()
-    private var onlySounds = false
-    private var onReady: ((List<Picked>) -> Unit)? = null
     private var job: Job? = null
 
     /** Null while it is being read for the first time. */
@@ -98,7 +89,7 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
     }
 
     fun toggle(item: GalleryItem) {
-        val choice = Choice(item.uri, item.name, item.kind, item.durationMs)
+        val choice = Choice(item.uri, item.kind)
         selection.update { list ->
             when {
                 list.any { it.uri == item.uri } -> list.filter { it.uri != item.uri }
@@ -111,70 +102,9 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
 
     fun clearSelection() { selection.value = emptyList() }
 
-    /** Continues with the chosen files, asking for the part to use of each long video. */
-    fun proceed(choices: List<Choice>, onReady: (List<Picked>) -> Unit) {
-        this.onReady = onReady
-        ready = ArrayList()
-        pending = ArrayDeque(choices)
-        onlySounds = purpose == ImportPurpose.AUDIO || purpose == ImportPurpose.REPLACE_AUDIO
-        next()
-    }
-
-    /** Same, for files from other apps, about which nothing is known yet. */
-    fun proceedWith(uris: List<Uri>, onReady: (List<Picked>) -> Unit) {
-        viewModelScope.launch {
-            val choices = withContext(Dispatchers.IO) { uris.map(::describe) }
-            proceed(choices, onReady)
-        }
-    }
-
-    private fun describe(uri: Uri): Choice {
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        val kind = when {
-            mime == "image/gif" -> GalleryKind.GIF
-            mime.startsWith("image/") -> GalleryKind.IMAGE
-            mime.startsWith("video/") -> GalleryKind.VIDEO
-            mime.startsWith("audio/") -> GalleryKind.AUDIO
-            else -> null
-        }
-        val duration = if (kind != GalleryKind.VIDEO) 0 else runCatching {
-            MediaMetadataRetriever().use {
-                it.setDataSource(context, uri)
-                it.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0
-            }
-        }.getOrDefault(0)
-        return Choice(uri, uri.lastPathSegment.orEmpty(), kind, duration)
-    }
-
-    private fun next() {
-        while (true) {
-            val choice = pending.removeFirstOrNull()
-            if (choice == null) {
-                val picks = ready.toList()
-                if (picks.isNotEmpty()) onReady?.invoke(picks)
-                return
-            }
-            if (choice.kind == GalleryKind.VIDEO && choice.durationMs > LONG_VIDEO_MS && !onlySounds) {
-                toTrim.value = choice
-                return
-            }
-            ready += Picked(choice.uri.toString())
-        }
-    }
-
-    fun trimmed(choice: Choice, fromUs: Long, toUs: Long) {
-        toTrim.value = null
-        ready += Picked(choice.uri.toString(), fromUs, toUs)
-        next()
-    }
-
-    fun cancelTrim() {
-        toTrim.value = null
-        pending.clear()
-    }
-
     /** Asks which kind of sticker to create only when both make sense. */
-    fun decide(choices: List<Choice>, picks: List<Picked>, onCreated: (String) -> Unit) {
+    fun decide(choices: List<Choice>, onCreated: (String) -> Unit) {
+        val picks = choices.map { Picked(it.uri) }
         val onlyImages = choices.isNotEmpty() && choices.all { it.kind == GalleryKind.IMAGE }
         when {
             purpose == ImportPurpose.STATIC -> create(ProjectMode.STATIC, picks, onCreated)
@@ -188,7 +118,8 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
         job = viewModelScope.launch {
             work.value = Work("Copiando los originales", -1f)
             try {
-                val added = graph.factory.create(mode, picks) { work.value = Work("Copiando los originales", it) }
+                val pack = packId?.let { graph.library.pack(it)?.pack }
+                val added = graph.factory.create(mode, picks, pack) { work.value = Work("Copiando los originales", it) }
                 selection.value = emptyList()
                 added.failures.firstOrNull()?.let { message.value = it }
                 onCreated(added.project.id)
@@ -206,6 +137,5 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
 
     companion object {
         const val MAX_FILES = 30
-        const val LONG_VIDEO_MS = 15_000L
     }
 }

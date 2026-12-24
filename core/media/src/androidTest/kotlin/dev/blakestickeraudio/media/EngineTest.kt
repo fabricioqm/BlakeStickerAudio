@@ -11,11 +11,22 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import android.os.SystemClock
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.blakestickeraudio.codec.OggOpus
 import dev.blakestickeraudio.codec.Pcm
 import dev.blakestickeraudio.codec.Webp
+import dev.blakestickeraudio.model.ImageLayer
+import dev.blakestickeraudio.model.Layer
+import dev.blakestickeraudio.model.ShapeKind
+import dev.blakestickeraudio.model.ShapeLayer
+import dev.blakestickeraudio.model.FadeSpec
+import dev.blakestickeraudio.model.FadeSide
+import dev.blakestickeraudio.model.CropSpec
+import dev.blakestickeraudio.model.CutoutOptions
+import dev.blakestickeraudio.model.CropShape
 import dev.blakestickeraudio.model.AudioClip
 import dev.blakestickeraudio.model.AudioOrigin
 import dev.blakestickeraudio.model.CanvasSpec
@@ -305,12 +316,18 @@ class EngineTest {
         canvas.drawCircle(390f, 260f, 22f, paint)
         canvas.drawCircle(510f, 260f, 22f, paint)
         BackgroundRemover(context).use { remover ->
-            val mask = remover.mask(picture, 600)
-            assertEquals(600 to 400, mask.width to mask.height)
-            fun alpha(x: Int, y: Int) = mask.alpha[y * mask.width + x].toInt() and 0xFF
-            assertTrue(alpha(300, 200) > 200, "subject: ${alpha(300, 200)}")
-            assertTrue(alpha(10, 10) < 30 && alpha(590, 390) < 30, "background")
-            assertFailsWith<NoSubjectException> { remover.mask(Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888), 300) }
+            val started = SystemClock.elapsedRealtime()
+            val mask = remover.cutout(picture, 600).mask()
+            val precise = SystemClock.elapsedRealtime()
+            val quick = remover.frameMask(picture, 600, CutoutOptions(strength = 0.7f))
+            Log.i("EngineTest", "Background: picture ${precise - started} ms, frame ${SystemClock.elapsedRealtime() - precise} ms")
+            for ((name, result) in listOf("picture" to mask, "frame" to quick)) {
+                assertEquals(600 to 400, result.width to result.height, name)
+                fun alpha(x: Int, y: Int) = result.alpha[y * result.width + x].toInt() and 0xFF
+                assertTrue(alpha(300, 200) > 200, "$name, subject: ${alpha(300, 200)}")
+                assertTrue(alpha(10, 10) < 30 && alpha(590, 390) < 30, "$name, background")
+            }
+            assertFailsWith<NoSubjectException> { remover.cutout(Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888), 300) }
         }
     }
 
@@ -338,5 +355,77 @@ class EngineTest {
                 assertColor(Color.RED, out, 0.84f, 0.5f, "kept side at $time, exporting $exporting")
             }
         }
+    }
+
+    /** Fading is part of the clip and of the superimposed images, in the preview and in the exported files. */
+    @Test fun fadedEdgesReachTheResult() {
+        val image = png("red.png", 400, 400) { it.drawColor(Color.RED) }
+        val still = VisualClip(id = "s", sourceId = image.id, windowOutUs = 1_000_000, outUs = 1_000_000)
+        fun picture(clip: VisualClip, layers: List<ImageLayer> = emptyList(), exporting: Boolean): Bitmap {
+            val project = slides().copy(sources = listOf(image), clips = listOf(clip), layers = layers, audio = emptyList())
+            runBlocking { workspace.prepare(project) }
+            return ProjectAssets(context, workspace, exporting).use { assets ->
+                Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also { ProjectRenderer(assets).render(project, 0, it) }
+            }
+        }
+        for (exporting in listOf(false, true)) {
+            val all = picture(still.copy(fade = FadeSpec(0.5f)), exporting = exporting)
+            val line = (0..128).map { Color.alpha(all.getPixel(it, 128)) }
+            assertTrue(line.first() < 6 && line.last() > 250, "$line")
+            assertEquals(line.sorted(), line)
+            assertTrue(line.zipWithNext().all { (a, b) -> b - a < 12 }, "smooth: $line")
+
+            val top = picture(still.copy(fade = FadeSpec(1f, FadeSide.TOP)), exporting = exporting)
+            assertTrue(Color.alpha(top.getPixel(128, 2)) < 6 && Color.alpha(top.getPixel(2, 252)) > 249)
+            // Upside down, the side that is seen above is still the one that vanishes.
+            val flipped = picture(still.copy(fade = FadeSpec(1f, FadeSide.TOP), transform = Transform(flipV = true)), exporting = exporting)
+            assertTrue(Color.alpha(flipped.getPixel(128, 2)) < 6 && Color.alpha(flipped.getPixel(2, 252)) > 249)
+
+            val round = picture(still.copy(fade = FadeSpec(0.4f, FadeSide.LEFT), crop = CropSpec(shape = CropShape.CIRCLE)), exporting = exporting)
+            assertEquals(0, Color.alpha(round.getPixel(8, 8)), "outside the crop nothing appears")
+            assertTrue(Color.alpha(round.getPixel(6, 128)) < 20 && Color.alpha(round.getPixel(240, 128)) > 250)
+
+            val layer = ImageLayer("l", image.id, Transform(scale = 1f), fade = FadeSpec(0.5f))
+            val over = picture(still.copy(opacity = 0f), listOf(layer), exporting)
+            assertTrue(Color.alpha(over.getPixel(1, 128)) < 6 && Color.alpha(over.getPixel(128, 128)) > 250)
+        }
+    }
+
+    @Test fun theBorderVanishesWithWhatItSurrounds() {
+        val image = png("red.png", 400, 400) { it.drawColor(Color.RED) }
+        fun picture(fade: FadeSpec, layers: List<Layer> = emptyList()): Bitmap {
+            val still = VisualClip(id = "s", sourceId = image.id, windowOutUs = 1_000_000, outUs = 1_000_000, transform = Transform(scale = 0.75f), fade = fade)
+            val project = slides().copy(
+                sources = listOf(image), clips = listOf(still), layers = layers, audio = emptyList(), outline = OutlineSpec(enabled = true, width = 24f),
+            )
+            runBlocking { workspace.prepare(project) }
+            return ProjectAssets(context, workspace, exporting = true).use { assets ->
+                Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also { ProjectRenderer(assets).render(project, 0, it) }
+            }
+        }
+        // The picture goes from 32 to 224 and its border, of 12, from 20 to 236.
+        val down = picture(FadeSpec(0.6f, FadeSide.BOTTOM))
+        for ((x, name) in listOf(26 to "border", 128 to "picture")) {
+            val column = (40..255).map { Color.alpha(down.getPixel(x, it)) }
+            assertTrue(column.first() == 255 && column.last() == 0, "$name: $column")
+            assertTrue(column.zipWithNext().all { (a, b) -> b <= a + 1 && a - b < 9 }, "$name vanishes little by little: $column")
+        }
+        assertEquals(Color.WHITE, down.getPixel(128, 26))
+        for (y in 40..200) down.getPixel(128, y).let {
+            if (Color.alpha(it) > 60) assertTrue(Color.red(it) > 245 && Color.green(it) < 16, "no white shows through at $y: ${Integer.toHexString(it)}")
+        }
+
+        // What is placed over the part that vanished keeps its own border.
+        val shape = ShapeLayer("c", ShapeKind.SQUARE, Transform(cy = 0.85f), color = Color.BLUE, strokeWidth = 0f, size = 80f)
+        val over = picture(FadeSpec(1f, FadeSide.BOTTOM), listOf(shape))
+        assertEquals(Color.BLUE, over.getPixel(128, 217))
+        for ((x, y) in listOf(102 to 217, 154 to 217, 128 to 243)) assertEquals(255, Color.alpha(over.getPixel(x, y)), "$x,$y")
+
+        // Fading all around, the picture melts into the border and leaves nothing outside it.
+        val all = picture(FadeSpec(1f))
+        for (at in 22..128) assertEquals(255, Color.alpha(all.getPixel(at, 128)), "$at")
+        for (at in 0..18) assertEquals(0, Color.alpha(all.getPixel(at, 128)), "$at")
+        val green = (34..128).map { Color.green(all.getPixel(it, 128)) }
+        assertTrue(green.first() > 245 && green.last() < 10 && green.zipWithNext().all { (a, b) -> a - b in -2..10 }, "$green")
     }
 }

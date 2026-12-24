@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BlakeStickerAudio</string>
+    <string name="share_label">Crear sticker</string>
+    <string name="open_label">Importar a BlakeStickerAudio</string>
+</resources>

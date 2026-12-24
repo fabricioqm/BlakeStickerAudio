@@ -1,0 +1,342 @@
+package dev.blakestickeraudio.media
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.drawable.AnimatedImageDrawable
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import dev.blakestickeraudio.codec.OggOpus
+import dev.blakestickeraudio.codec.Pcm
+import dev.blakestickeraudio.codec.Webp
+import dev.blakestickeraudio.model.AudioClip
+import dev.blakestickeraudio.model.AudioOrigin
+import dev.blakestickeraudio.model.CanvasSpec
+import dev.blakestickeraudio.model.ExportSettings
+import dev.blakestickeraudio.model.LoopMode
+import dev.blakestickeraudio.model.MediaSource
+import dev.blakestickeraudio.model.Motion
+import dev.blakestickeraudio.model.OutlineSpec
+import dev.blakestickeraudio.model.ProjectMode
+import dev.blakestickeraudio.model.SourceKind
+import dev.blakestickeraudio.model.StickerProject
+import dev.blakestickeraudio.model.TextLayer
+import dev.blakestickeraudio.model.Transform
+import dev.blakestickeraudio.model.VisualClip
+import dev.blakestickeraudio.model.WhatsAppRules
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/** End-to-end tests of the engine with the device's real encoders and decoders. */
+@RunWith(AndroidJUnit4::class)
+class EngineTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val root = File(context.cacheDir, "engine-test")
+    private val workspace = ProjectWorkspace(File(root, "project"), File(root, "work"))
+    private val exporter = ProjectExporter(context, workspace)
+    private val colors = listOf(Color.RED, Color.GREEN, Color.BLUE)
+
+    @Before fun setUp() {
+        root.deleteRecursively()
+        workspace.sourcesDir.mkdirs()
+        workspace.masksDir.mkdirs()
+        workspace.workDir.mkdirs()
+    }
+
+    @After fun tearDown() { root.deleteRecursively() }
+
+    private fun file(name: String) = File(workspace.sourcesDir, name)
+
+    private fun png(name: String, width: Int, height: Int, draw: (Canvas) -> Unit): MediaSource {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        draw(Canvas(bitmap))
+        FileOutputStream(file(name)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return MediaSource(name, SourceKind.IMAGE, name, name, "image/png", width, height)
+    }
+
+    /** 44.1 kHz mono, so that resampling and channel conversion are exercised too. */
+    private fun wav(name: String, seconds: Int): MediaSource {
+        val rate = 44_100
+        val data = ByteBuffer.allocate(44 + rate * seconds * 2).order(ByteOrder.LITTLE_ENDIAN)
+        data.put("RIFF".toByteArray()).putInt(36 + rate * seconds * 2).put("WAVEfmt ".toByteArray()).putInt(16)
+        data.putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+        data.put("data".toByteArray()).putInt(rate * seconds * 2)
+        for (i in 0 until rate * seconds) data.putShort((sin(2 * PI * 440 * i / rate) * 12_000).toInt().toShort())
+        file(name).writeBytes(data.array())
+        return MediaSource(name, SourceKind.AUDIO, name, name, "audio/wav", durationUs = seconds * 1_000_000L, hasAudio = true)
+    }
+
+    /** One second of each color, with a white square at the top left to check the orientation. */
+    private fun slides(seconds: Int = 1, withSound: Boolean = true): StickerProject {
+        val images = colors.mapIndexed { i, color ->
+            png("c$i.png", 512, 512) {
+                it.drawColor(color)
+                it.drawRect(0f, 0f, 128f, 128f, Paint().apply { this.color = Color.WHITE })
+            }
+        }
+        val sound = wav("tone.wav", 3 * seconds)
+        return StickerProject(
+            id = "p", name = "P", mode = ProjectMode.ANIMATED, createdAt = 0, updatedAt = 0,
+            sources = images + sound,
+            clips = images.map { VisualClip(id = it.id, sourceId = it.id, windowOutUs = seconds * 1_000_000L, outUs = seconds * 1_000_000L) },
+            audio = if (withSound) listOf(AudioClip("a", sound.id, AudioOrigin.IMPORTED, outUs = sound.durationUs)) else emptyList(),
+        )
+    }
+
+    private fun assertColor(expected: Int, bitmap: Bitmap, x: Float, y: Float, what: String) {
+        val actual = bitmap.getPixel((x * (bitmap.width - 1)).toInt(), (y * (bitmap.height - 1)).toInt())
+        val distance = maxOf(
+            abs(Color.red(expected) - Color.red(actual)), abs(Color.green(expected) - Color.green(actual)),
+            abs(Color.blue(expected) - Color.blue(actual)),
+        )
+        assertTrue(distance < 40, "$what: expected ${Integer.toHexString(expected)} but was ${Integer.toHexString(actual)}")
+    }
+
+    private fun exportVideo(project: StickerProject = slides(), name: String = "out.mp4"): File = runBlocking {
+        workspace.prepare(project)
+        file(name).also { exporter.video(project, ExportSettings(videoSize = 480, videoFps = 30), it) {} }
+    }
+
+    @Test fun videoRoundTrip() {
+        val video = exportVideo()
+        val info = MediaProbe.probe(video)
+        assertEquals(SourceKind.VIDEO, info.kind)
+        assertTrue(info.hasAudio)
+        assertEquals(480 to 480, info.width to info.height)
+        assertEquals(3_000_000.0, info.durationUs.toDouble(), 60_000.0)
+
+        VideoFrameReader(video, 240).use { reader ->
+            assertEquals(240 to 240, reader.width to reader.height)
+            // Forward, backwards and far jumps.
+            for (second in listOf(0, 1, 2, 1, 0, 2)) {
+                val frame = assertNotNull(reader.frameAt(second * 1_000_000L + 500_000))
+                assertColor(colors[second], frame, 0.7f, 0.7f, "second $second")
+                assertColor(Color.WHITE, frame, 0.1f, 0.1f, "corner in second $second")
+            }
+            assertColor(Color.RED, assertNotNull(reader.frameAt(960_000)), 0.7f, 0.7f, "just before the change")
+            assertColor(Color.GREEN, assertNotNull(reader.frameAt(1_001_000)), 0.7f, 0.7f, "just after the change")
+            for (step in 29 downTo 0) {
+                val expected = colors[step / 10]
+                assertColor(expected, assertNotNull(reader.frameAt(step * 100_000L + 50_000)), 0.7f, 0.7f, "reverse $step")
+            }
+            val times = ArrayList<Long>()
+            reader.forEachFrame(500_000, 1_500_000) { _, t -> times.add(t) }
+            assertTrue(times.size in 29..32, "frames: ${times.size}")
+            assertEquals(500_000, times.first())
+            assertEquals(times.sorted(), times)
+        }
+    }
+
+    @Test fun rotatedVideosAreShownUpright() {
+        val video = exportVideo()
+        for (degrees in listOf(90, 180, 270)) {
+            val rotated = file("r$degrees.mp4")
+            remux(video, rotated, degrees)
+            // Reference: Android's own (slow) frame extraction, which applies the rotation.
+            val expected = MediaMetadataRetriever().use {
+                it.setDataSource(rotated.path)
+                assertNotNull(it.getFrameAtTime(1_500_000, MediaMetadataRetriever.OPTION_CLOSEST))
+            }
+            VideoFrameReader(rotated, 480).use { reader ->
+                val actual = assertNotNull(reader.frameAt(1_500_000))
+                for ((x, y) in listOf(0.1f to 0.1f, 0.9f to 0.1f, 0.1f to 0.9f, 0.9f to 0.9f)) {
+                    val color = expected.getPixel((x * (expected.width - 1)).toInt(), (y * (expected.height - 1)).toInt())
+                    assertColor(color, actual, x, y, "$degrees degrees at $x,$y")
+                }
+            }
+        }
+    }
+
+    private fun remux(source: File, target: File, degrees: Int) {
+        val extractor = MediaExtractor().apply { setDataSource(source.path) }
+        val muxer = MediaMuxer(target.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val track = (0 until extractor.trackCount).first { extractor.getTrackFormat(it).getString("mime")!!.startsWith("video/") }
+        extractor.selectTrack(track)
+        val format = extractor.getTrackFormat(track)
+        muxer.setOrientationHint(degrees)
+        val out = muxer.addTrack(format)
+        muxer.start()
+        val buffer = ByteBuffer.allocate(1 shl 20)
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) break
+            val flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+            info.set(0, size, extractor.sampleTime, flags)
+            muxer.writeSampleData(out, buffer, info)
+            extractor.advance()
+        }
+        muxer.stop()
+        muxer.release()
+        extractor.release()
+    }
+
+    @Test fun animatedStickerRespectsWhatsApp() = runBlocking {
+        val project = slides().copy(
+            layers = listOf(TextLayer("t", "¡Hola!", Transform(cy = 0.8f), motion = Motion.PULSE)),
+        )
+        workspace.prepare(project)
+        val sticker = exporter.animatedSticker(project, ExportSettings()) {}
+        val info = assertNotNull(Webp.parse(sticker.webp))
+        assertTrue(info.isAnimated && sticker.fits)
+        assertEquals(512 to 512, info.width to info.height)
+        assertEquals(3_000.0, info.durationMs.toDouble(), 5.0)
+        val facts = WhatsAppRules.StickerFacts(true, info.width, info.height, sticker.webp.size.toLong(), info.durationMs, info.frames.minOf { it.durationMs })
+        assertEquals(emptyList(), WhatsAppRules.check(facts))
+
+        // Android's own decoder must accept it as an animation…
+        assertTrue(ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(sticker.webp))) is AnimatedImageDrawable)
+        // …and importing it again must give the same pictures.
+        val again = file("again.webp").apply { writeBytes(sticker.webp) }
+        assertEquals(SourceKind.ANIMATION, MediaProbe.probe(again).kind)
+        val store = File(workspace.workDir, "again.bsf")
+        FramePreparer.prepare(again, SourceKind.ANIMATION, 0, 3_000_000, store) {}
+        assertNotNull(FrameStore.open(store)).use { frames ->
+            for (second in 0..2) {
+                val frame = assertNotNull(frames.bitmap(frames.indexAt(second * 1_000_000L + 500_000)))
+                assertColor(colors[second], frame, 0.9f, 0.4f, "sticker second $second")
+                assertColor(Color.WHITE, frame, 0.1f, 0.1f, "sticker corner $second")
+            }
+        }
+    }
+
+    @Test fun heavyAnimationsAreFittedTo500Kb() = runBlocking {
+        val noise = (0 until 12).map { n ->
+            png("n$n.png", 512, 512) { canvas ->
+                val random = java.util.Random(n.toLong())
+                val paint = Paint()
+                for (i in 0 until 6_000) {
+                    paint.color = random.nextInt() or (0xFF shl 24)
+                    val x = random.nextInt(512).toFloat()
+                    val y = random.nextInt(512).toFloat()
+                    canvas.drawRect(x, y, x + 14, y + 14, paint)
+                }
+            }
+        }
+        val project = slides(withSound = false).copy(
+            sources = noise, loop = LoopMode.PING_PONG,
+            clips = noise.map { VisualClip(id = it.id, sourceId = it.id, windowOutUs = 200_000, outUs = 200_000) },
+        )
+        val sticker = exporter.animatedSticker(project, ExportSettings(quality = 90)) {}
+        assertTrue(sticker.fits && sticker.webp.size <= WhatsAppRules.ANIMATED_MAX_BYTES, "size ${sticker.webp.size}")
+        assertTrue(sticker.quality < 90)
+        assertEquals(4_800.0, assertNotNull(Webp.parse(sticker.webp)).durationMs.toDouble(), 200.0)
+    }
+
+    @Test fun staticStickerKeepsTransparencyAndBorder() = runBlocking {
+        val circle = png("circle.png", 800, 800) {
+            it.drawCircle(400f, 400f, 200f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLUE })
+        }
+        val project = StickerProject(
+            id = "s", name = "S", mode = ProjectMode.STATIC, createdAt = 0, updatedAt = 0, canvas = CanvasSpec(),
+            sources = listOf(circle), clips = listOf(VisualClip(id = "c", sourceId = circle.id, windowOutUs = 1, outUs = 1)),
+            outline = OutlineSpec(enabled = true, width = 20f),
+        )
+        val sticker = exporter.staticSticker(project, ExportSettings())
+        assertTrue(sticker.fits && !sticker.animated)
+        val bitmap = BitmapFactory.decodeByteArray(sticker.webp, 0, sticker.webp.size)
+        assertEquals(512 to 512, bitmap.width to bitmap.height)
+        assertEquals(0, Color.alpha(bitmap.getPixel(5, 5)))
+        assertColor(Color.BLUE, bitmap, 0.5f, 0.5f, "center")
+        // The circle ends 128 pixels from the center and the border 20 pixels later.
+        assertColor(Color.WHITE, bitmap, 0.5f + 138f / 512, 0.5f, "border")
+        assertEquals(255, Color.alpha(bitmap.getPixel(256 + 138, 256)))
+        assertEquals(0, Color.alpha(bitmap.getPixel(256 + 155, 256)))
+        val icon = ProjectExporter.trayIcon(bitmap)
+        assertTrue(icon.size < WhatsAppRules.TRAY_MAX_BYTES)
+    }
+
+    @Test fun stickerSoundsRespectWhatsApp() {
+        val sound = wav("long.wav", 14)
+        val project = slides().copy(
+            sources = listOf(sound), audio = listOf(AudioClip("a", sound.id, AudioOrigin.IMPORTED, outUs = sound.durationUs)),
+        )
+        AudioDecoder.decode(file(sound.fileName), workspace.pcmFile(sound.id))
+        assertEquals(14 * 48_000.0, assertNotNull(workspace.openPcm(sound.id)).limit() / 2.0, 200.0)
+
+        val result = assertNotNull(exporter.stickerSound(project, ExportSettings()))
+        assertTrue(result.wasCut)
+        assertTrue(result.durationMs in 9_900..WhatsAppRules.SOUND_MAX_MS)
+        assertTrue(result.opus.size <= 100 * 1024, "size ${result.opus.size}")
+
+        val opus = file("sound.opus").apply { writeBytes(result.opus) }
+        assertEquals(SourceKind.AUDIO, MediaProbe.probe(opus).kind)
+        // Decoding it again must give the same tone, without gaps: 440 cycles per second.
+        val decoded = File(workspace.workDir, "decoded.pcm")
+        AudioDecoder.decode(opus, decoded)
+        val pcm = assertNotNull(AudioDecoder.open(decoded))
+        assertEquals(OggOpus.durationMs(result.opus) * 48.0, pcm.limit() / 2.0, 2_000.0)
+        var crossings = 0
+        for (i in 48_000 until 96_000) if (pcm.get(i * 2) < 0 && pcm.get(i * 2 + 2) >= 0) crossings++
+        assertEquals(440.0, crossings.toDouble(), 2.0)
+        val level = Pcm.peaks(pcm, 48_000, 432_000, 8)
+        assertTrue(level.all { it > 0.1f }, level.joinToString())
+    }
+
+    @Test fun backgroundIsRemovedOnTheDevice() {
+        val picture = Bitmap.createBitmap(900, 600, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(picture)
+        canvas.drawColor(Color.rgb(120, 170, 120))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.rgb(200, 60, 40)
+        canvas.drawCircle(450f, 300f, 170f, paint)
+        paint.color = Color.BLACK
+        canvas.drawCircle(390f, 260f, 22f, paint)
+        canvas.drawCircle(510f, 260f, 22f, paint)
+        BackgroundRemover(context).use { remover ->
+            val mask = remover.mask(picture, 600)
+            assertEquals(600 to 400, mask.width to mask.height)
+            fun alpha(x: Int, y: Int) = mask.alpha[y * mask.width + x].toInt() and 0xFF
+            assertTrue(alpha(300, 200) > 200, "subject: ${alpha(300, 200)}")
+            assertTrue(alpha(10, 10) < 30 && alpha(590, 390) < 30, "background")
+            assertFailsWith<NoSubjectException> { remover.mask(Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888), 300) }
+        }
+    }
+
+    /** Half of the picture is masked out: it must be transparent in the final result, in stills and in videos. */
+    @Test fun masksReachTheResult() {
+        val image = png("red.png", 400, 400) { it.drawColor(Color.RED) }
+        val half = Mask(200, 200, ByteArray(200 * 200) { if (it % 200 < 100) 0 else -1 })
+        Masks.save(half, workspace.maskFile("still.bsf"))
+        val still = VisualClip(id = "s", sourceId = image.id, windowOutUs = 1_000_000, outUs = 1_000_000, maskFile = "still.bsf")
+        val video = exportVideo()
+        val source = MediaSource("out", SourceKind.VIDEO, video.name, "out", width = 480, height = 480, durationUs = 3_000_000)
+        FrameStore.Writer(workspace.maskFile("frames.bsf"), 200, 200).use {
+            it.addMask(0, half.alpha)
+            it.finish(3_000_000)
+        }
+        val moving = VisualClip(id = "v", sourceId = source.id, windowOutUs = 1_000_000, outUs = 1_000_000, frameMasksFile = "frames.bsf")
+        val project = slides().copy(sources = listOf(image, source), clips = listOf(still, moving), audio = emptyList())
+        runBlocking { workspace.prepare(project) }
+        for (exporting in listOf(false, true)) ProjectAssets(context, workspace, exporting).use { assets ->
+            val out = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+            for (time in listOf(500_000L, 1_500_000L)) {
+                ProjectRenderer(assets).render(project, time, out)
+                assertEquals(0, Color.alpha(out.getPixel(40, 128)), "removed side at $time, exporting $exporting")
+                assertEquals(255, Color.alpha(out.getPixel(215, 128)), "kept side at $time, exporting $exporting")
+                assertColor(Color.RED, out, 0.84f, 0.5f, "kept side at $time, exporting $exporting")
+            }
+        }
+    }
+}

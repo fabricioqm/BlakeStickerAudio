@@ -1,0 +1,434 @@
+package dev.blakestickeraudio.media
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import dev.blakestickeraudio.codec.OggOpus
+import dev.blakestickeraudio.codec.Pcm
+import dev.blakestickeraudio.codec.Webp
+import dev.blakestickeraudio.model.ExportSettings
+import dev.blakestickeraudio.model.StickerProject
+import dev.blakestickeraudio.model.Timeline
+import dev.blakestickeraudio.model.WhatsAppRules
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.IntBuffer
+import java.nio.channels.FileChannel
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Result of exporting a sticker, with the values really used, which may be lower than the ones requested. */
+class StickerFile(
+    val webp: ByteArray,
+    val animated: Boolean,
+    val durationMs: Int,
+    val frameCount: Int,
+    val quality: Int,
+    val fps: Int,
+    /** False when it could not be made small enough for WhatsApp. */
+    val fits: Boolean,
+)
+
+class SoundFile(val opus: ByteArray, val durationMs: Int, val wasCut: Boolean)
+
+/**
+ * Turns a project into final files. Every function must run on a single thread of its own, because it owns video decoders
+ * and OpenGL contexts while it works.
+ */
+class ProjectExporter(private val context: Context, private val workspace: ProjectWorkspace) {
+    private val size = WhatsAppRules.STICKER_SIZE
+
+    /** @param timeUs instant of the project to capture */
+    suspend fun staticSticker(project: StickerProject, settings: ExportSettings, timeUs: Long = 0): StickerFile {
+        val picture = ProjectAssets(context, workspace, exporting = true).use { assets ->
+            StickerFrame(project, ProjectRenderer(assets)).draw(timeUs)
+        }
+        currentCoroutineContext().ensureActive()
+        val limit = WhatsAppRules.STATIC_MAX_BYTES
+        if (settings.quality >= 100) {
+            val exact = FramePreparer.compress(picture, Bitmap.CompressFormat.WEBP_LOSSLESS, 100)
+            if (exact.size <= limit || !settings.autoFit) return StickerFile(exact, false, 0, 1, 100, 0, exact.size <= limit)
+        }
+        var quality = settings.quality.coerceIn(1, 100)
+        var data = FramePreparer.compress(picture, Bitmap.CompressFormat.WEBP_LOSSY, quality)
+        while (settings.autoFit && data.size > limit && quality > 5) {
+            quality = max(5, quality - 7)
+            data = FramePreparer.compress(picture, Bitmap.CompressFormat.WEBP_LOSSY, quality)
+        }
+        return StickerFile(data, false, 0, 1, quality, 0, data.size <= limit)
+    }
+
+    /**
+     * Animated sticker: one animation cycle, 10 seconds at most. With automatic fitting on, it first lowers the quality
+     * and only then the frame rate.
+     */
+    suspend fun animatedSticker(project: StickerProject, settings: ExportSettings, onProgress: (Float) -> Unit): StickerFile {
+        val durationUs = min(Timeline.cycleUs(project), WhatsAppRules.MAX_ANIMATION_MS * 1000L)
+        val rates = buildList {
+            add(project.fps.coerceIn(1, 60))
+            if (settings.autoFit) addAll(listOf(15, 12, 10, 8, 6).filter { it < project.fps })
+        }
+        val raw = File(workspace.workDir, "export.raw")
+        var best: StickerFile? = null
+        try {
+            for ((attempt, fps) in rates.withIndex()) {
+                val times = Timeline.frameTimes(durationUs, fps)
+                RawFrames(raw, size, times.size).use { frames ->
+                    ProjectAssets(context, workspace, exporting = true).use { assets ->
+                        val frame = StickerFrame(project, ProjectRenderer(assets))
+                        for ((index, time) in times.withIndex()) {
+                            currentCoroutineContext().ensureActive()
+                            frames.put(index, frame.draw(time))
+                            onProgress(0.6f * (index + 1) / times.size)
+                        }
+                    }
+                    val parts = frames.changes(times, durationUs)
+                    val result = encode(frames, parts, settings, fps, isLastRate = attempt == rates.lastIndex, onProgress)
+                    if (result != null) best = result
+                }
+                if (best != null) break
+            }
+        } finally {
+            raw.delete()
+        }
+        return best ?: throw IOException("No se pudo crear el sticker")
+    }
+
+    private suspend fun encode(
+        frames: RawFrames, parts: List<Part>, settings: ExportSettings, fps: Int, isLastRate: Boolean, onProgress: (Float) -> Unit,
+    ): StickerFile? {
+        val limit = WhatsAppRules.ANIMATED_MAX_BYTES
+        var quality = settings.quality.coerceIn(1, 100)
+        if (settings.autoFit) {
+            val estimated = largestQuality(frames, parts, quality, (limit * 0.95f).toInt())
+            // Below this quality, fewer frames look better than worse ones.
+            if (estimated < MIN_GOOD_QUALITY && !isLastRate) return null
+            quality = estimated
+        }
+        while (true) {
+            val data = assemble(frames, parts, quality) { onProgress(0.65f + 0.35f * it) }
+            val fits = data.size <= limit
+            if (fits || !settings.autoFit || quality <= 1) {
+                return StickerFile(data, parts.size > 1, parts.sumOf { it.durationMs }, parts.size, quality, fps, fits)
+            }
+            quality = max(1, min(quality - 2, (quality * 0.85f).toInt()))
+        }
+    }
+
+    /** Estimates the size from a few frames, to avoid encoding the whole animation many times. */
+    private suspend fun largestQuality(frames: RawFrames, parts: List<Part>, wanted: Int, limit: Int): Int {
+        val samples = if (parts.size <= SAMPLES) parts else List(SAMPLES) { parts[it * (parts.size - 1) / (SAMPLES - 1)] }.distinct()
+        val sampledArea = samples.sumOf { it.area.width().toLong() * it.area.height() }.toFloat()
+        val totalArea = parts.sumOf { it.area.width().toLong() * it.area.height() }.toFloat()
+        suspend fun estimate(quality: Int): Float =
+            encodeAll(frames, samples, quality) {}.sumOf { it.data.size } * (totalArea / sampledArea) + parts.size * 24f
+
+        if (estimate(wanted) <= limit) return wanted
+        var low = 1
+        var high = wanted
+        while (high - low > 3) {
+            val middle = (low + high) / 2
+            if (estimate(middle) <= limit) low = middle else high = middle
+        }
+        return low
+    }
+
+    private suspend fun assemble(frames: RawFrames, parts: List<Part>, quality: Int, onProgress: (Float) -> Unit): ByteArray =
+        Webp.writeAnimation(size, size, encodeAll(frames, parts, quality, onProgress))
+
+    private suspend fun encodeAll(
+        frames: RawFrames, parts: List<Part>, quality: Int, onProgress: (Float) -> Unit,
+    ): List<Webp.Frame> = coroutineScope {
+        val workers = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val result = ArrayList<Webp.Frame>(parts.size)
+        for (group in parts.chunked(workers)) {
+            ensureActive()
+            result += group.map { part ->
+                async(Dispatchers.Default) {
+                    val format = if (quality >= 100) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
+                    val still = FramePreparer.compress(frames.bitmap(part.index, part.area), format, quality)
+                    Webp.Frame(
+                        part.area.left, part.area.top, part.area.width(), part.area.height(), part.durationMs,
+                        blend = false, disposeToBackground = false, data = Webp.frameData(still),
+                    )
+                }
+            }.awaitAll()
+            onProgress(result.size.toFloat() / parts.size)
+        }
+        result
+    }
+
+    /** The project's sound for a sticker, or null if there is none. */
+    fun stickerSound(project: StickerProject, settings: ExportSettings): SoundFile? {
+        val end = Timeline.audioEndUs(project)
+        if (end <= 0) return null
+        // One hundredth of a second below the limit, so rounding never exceeds it.
+        val limitUs = WhatsAppRules.SOUND_MAX_MS * 1000L - 10_000
+        val mixed = Pcm.toMono(workspace.mix(project.audio, min(end, limitUs)))
+        if (Pcm.isSilent(mixed)) return null
+        val sound = if (settings.normalizeSound) Pcm.normalize(mixed) else mixed
+        val opus = AudioEncoder.stickerSound(sound)
+        val duration = OggOpus.durationMs(opus)
+        if (duration <= 0) throw IOException("El sonido creado no es válido")
+        return SoundFile(opus, duration, wasCut = end > limitUs)
+    }
+
+    /** Video with the look of a sticker and its sound, for sharing anywhere. */
+    suspend fun video(project: StickerProject, settings: ExportSettings, target: File, onProgress: (Float) -> Unit) {
+        val short = settings.videoSize
+        val ratio = project.canvas.width / project.canvas.height
+        val width = even(if (ratio >= 1) short * ratio else short.toFloat())
+        val height = even(if (ratio >= 1) short.toFloat() else short / ratio)
+        val fps = settings.videoFps
+        val durationUs = Timeline.totalUs(project)
+        val times = Timeline.frameTimes(durationUs, fps)
+        val sound = if (Timeline.audioEndUs(project) > 0) {
+            workspace.mix(project.audio, durationUs).takeUnless { Pcm.isSilent(it) }
+                ?.let { AudioEncoder.encode(it, Pcm.CHANNELS, MediaFormat.MIMETYPE_AUDIO_AAC, 160_000) }
+        } else {
+            null
+        }
+
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, (width * height * fps * settings.videoQuality.bitsPerPixel).toInt().coerceIn(500_000, 16_000_000))
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+        target.parentFile?.mkdirs()
+        val temporary = File(target.parentFile, target.name + ".tmp")
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        var gl: GlSurface? = null
+        var muxer: MediaMuxer? = null
+        var started = false
+        try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val input = codec.createInputSurface()
+            val surface = GlSurface.forEncoder(input, width, height).also { gl = it }
+            codec.start()
+            val output = MediaMuxer(temporary.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).also { muxer = it }
+            surface.makeCurrent()
+            val painter = TexturePainter(external = false)
+            val flip = TexturePainter.flipVertical()
+            val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val opaque = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val opaqueCanvas = Canvas(opaque)
+            var track = -1
+            val info = MediaCodec.BufferInfo()
+
+            fun drain(untilEnd: Boolean) {
+                var idle = 0
+                while (true) {
+                    val index = codec.dequeueOutputBuffer(info, if (untilEnd) 10_000 else 0)
+                    if (index == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        if (!untilEnd) return
+                        if (++idle > 500) throw IOException("El codificador de video no responde")
+                    } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        track = output.addTrack(codec.outputFormat)
+                        val soundTrack = sound?.let { output.addTrack(it.format) }
+                        output.start()
+                        started = true
+                        if (sound != null && soundTrack != null) writeSound(output, soundTrack, sound)
+                    } else if (index >= 0) {
+                        idle = 0
+                        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            output.writeSampleData(track, codec.getOutputBuffer(index)!!, info)
+                        }
+                        codec.releaseOutputBuffer(index, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                    }
+                }
+            }
+
+            ProjectAssets(context, workspace, exporting = true).use { assets ->
+                val renderer = ProjectRenderer(assets)
+                for ((index, time) in times.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    renderer.render(project, time, frame)
+                    opaqueCanvas.drawColor(settings.videoBackground or (0xFF shl 24))
+                    opaqueCanvas.drawBitmap(frame, 0f, 0f, null)
+                    // Video decoders switch OpenGL contexts while rendering.
+                    surface.makeCurrent()
+                    painter.upload(opaque)
+                    painter.draw(width, height, flip)
+                    surface.present(time)
+                    drain(untilEnd = false)
+                    onProgress((index + 1f) / times.size)
+                }
+            }
+            surface.makeCurrent()
+            codec.signalEndOfInputStream()
+            drain(untilEnd = true)
+            output.stop()
+            started = false
+            output.release()
+            muxer = null
+            target.delete()
+            if (!temporary.renameTo(target)) throw IOException("No se pudo guardar el video")
+        } finally {
+            if (started) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { codec.stop() }
+            codec.release()
+            gl?.release()
+            temporary.delete()
+        }
+    }
+
+    private fun writeSound(muxer: MediaMuxer, track: Int, sound: EncodedAudio) {
+        val info = MediaCodec.BufferInfo()
+        for (i in sound.packets.indices) {
+            info.set(0, sound.packets[i].size, sound.timesUs[i], MediaCodec.BUFFER_FLAG_KEY_FRAME)
+            muxer.writeSampleData(track, ByteBuffer.wrap(sound.packets[i]), info)
+        }
+    }
+
+    private fun even(value: Float) = (value / 2).roundToInt() * 2
+
+    /** A piece of the animation: the area that changed since the previous frame. */
+    private class Part(val index: Int, val area: Rect, val durationMs: Int)
+
+    /** Draws the project centered in WhatsApp's 512 x 512 square, whatever the proportions of its canvas. */
+    private inner class StickerFrame(private val project: StickerProject, private val renderer: ProjectRenderer) {
+        private val inner = project.canvas.let { canvas ->
+            val scale = size / max(canvas.width, canvas.height)
+            Bitmap.createBitmap((canvas.width * scale).roundToInt(), (canvas.height * scale).roundToInt(), Bitmap.Config.ARGB_8888)
+        }
+        private val square = if (inner.width == size && inner.height == size) inner else Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+
+        fun draw(timeUs: Long): Bitmap {
+            renderer.render(project, timeUs, inner)
+            if (square !== inner) {
+                square.eraseColor(0)
+                Canvas(square).drawBitmap(inner, (size - inner.width) / 2f, (size - inner.height) / 2f, null)
+            }
+            return square
+        }
+    }
+
+    /** Uncompressed frames kept in a file instead of memory: 10 seconds take around 150 MB. */
+    private class RawFrames(file: File, private val side: Int, count: Int) : AutoCloseable {
+        private val frameBytes = side * side * 4
+        private val access: RandomAccessFile
+        private val pixels: IntBuffer
+        private val map: ByteBuffer
+
+        init {
+            file.parentFile?.mkdirs()
+            access = RandomAccessFile(file, "rw")
+            access.setLength(frameBytes.toLong() * count)
+            map = access.channel.map(FileChannel.MapMode.READ_WRITE, 0, access.length()).order(ByteOrder.nativeOrder())
+            pixels = map.asIntBuffer()
+        }
+
+        fun put(index: Int, bitmap: Bitmap) {
+            val target = map.duplicate()
+            target.position(index * frameBytes)
+            target.limit((index + 1) * frameBytes)
+            bitmap.copyPixelsToBuffer(target)
+        }
+
+        private fun row(frame: Int, y: Int, from: Int, into: IntArray) {
+            val view = pixels.duplicate()
+            view.position(frame * side * side + y * side + from)
+            view.get(into)
+        }
+
+        /** Joins identical frames and finds the smallest area that changes in each of the others. */
+        fun changes(times: LongArray, durationUs: Long): List<Part> {
+            val parts = ArrayList<Part>()
+            var area: Rect? = Rect(0, 0, side, side)
+            var start = 0
+            fun close(end: Int) {
+                val from = times[start] / 1000
+                val to = (if (end < times.size) times[end] else durationUs) / 1000
+                parts += Part(start, area!!, max(WhatsAppRules.MIN_FRAME_MS, (to - from).toInt()))
+            }
+            for (index in 1 until times.size) {
+                val changed = difference(index - 1, index) ?: continue
+                close(index)
+                start = index
+                area = changed
+            }
+            close(times.size)
+            return parts
+        }
+
+        private fun difference(before: Int, after: Int): Rect? {
+            val a = IntArray(side)
+            val b = IntArray(side)
+            var left = side
+            var right = -1
+            var top = -1
+            var bottom = -1
+            for (y in 0 until side) {
+                row(before, y, 0, a)
+                row(after, y, 0, b)
+                if (a.contentEquals(b)) continue
+                if (top < 0) top = y
+                bottom = y
+                var x = 0
+                while (a[x] == b[x]) x++
+                left = min(left, x)
+                x = side - 1
+                while (a[x] == b[x]) x--
+                right = max(right, x)
+            }
+            if (top < 0) return null
+            // The format only allows even offsets.
+            return Rect(left and 1.inv(), top and 1.inv(), right + 1, bottom + 1)
+        }
+
+        fun bitmap(index: Int, area: Rect): Bitmap {
+            val width = area.width()
+            val buffer = IntBuffer.allocate(width * area.height())
+            val line = IntArray(width)
+            for (y in area.top until area.bottom) {
+                row(index, y, area.left, line)
+                buffer.put(line)
+            }
+            buffer.rewind()
+            return Bitmap.createBitmap(width, area.height(), Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(buffer) }
+        }
+
+        override fun close() = access.close()
+    }
+
+    companion object {
+        private const val SAMPLES = 8
+        private const val MIN_GOOD_QUALITY = 30
+
+        /** Pack icon shown in WhatsApp's sticker tray: a small PNG below 50 KB. */
+        fun trayIcon(sticker: Bitmap): ByteArray {
+            val side = WhatsAppRules.TRAY_SIZE
+            val icon = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+            val scale = min(side.toFloat() / sticker.width, side.toFloat() / sticker.height)
+            val w = sticker.width * scale
+            val h = sticker.height * scale
+            // Halving first keeps small icons sharp.
+            var source = sticker
+            while (source.width > side * 2 && source.height > side * 2) {
+                source = Bitmap.createScaledBitmap(source, source.width / 2, source.height / 2, true)
+            }
+            Canvas(icon).drawBitmap(source, null, RectF((side - w) / 2, (side - h) / 2, (side + w) / 2, (side + h) / 2), Paint(Paint.FILTER_BITMAP_FLAG))
+            return FramePreparer.compress(icon, Bitmap.CompressFormat.PNG, 100)
+        }
+    }
+}

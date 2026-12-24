@@ -39,18 +39,33 @@ La app usa únicamente lo que WhatsApp permite a las apps de stickers (<https://
 - Para que el sonido se oiga en cualquier app está la exportación **Video con sonido** (MP4). Se envía como video, no
   como sticker, y no tiene transparencia.
 
-## Instalar y compilar
+## Instalar
 
-Requisitos: Android 11 o superior en el teléfono; Android Studio con el SDK 37 y Java 17 o superior para compilar.
+Descarga la APK de la [última versión](https://github.com/fabricioqm/BlakeStickerAudio/releases/latest) y ábrela en un
+teléfono con Android 11 o superior. Las versiones nuevas se instalan encima y conservan stickers, proyectos y ajustes.
+
+## Compilar
+
+Hace falta Android Studio con el SDK 37 y Java 17 o superior.
 
 ```sh
-./gradlew :app:assembleRelease             # app/build/outputs/apk/release/app-release.apk
+./gradlew :app:assembleRelease             # app/build/outputs/apk/release/BlakeStickerAudio-<versión>.apk
 ./gradlew :app:assembleDebug               # versión de desarrollo; se instala junto a la otra
 ./gradlew :app:assembleRelease -Pemulator  # versión final que también arranca en un emulador x86_64
 ```
 
-La versión final se firma con la clave de depuración de este equipo, para poder instalarla directamente. Antes de
-publicarla hay que crear una clave propia: Android no permite actualizar una app firmada con otra distinta.
+La APK se firma con la clave de depuración del equipo que compila (`~/.android/debug.keystore`). Android no permite
+actualizar una app firmada con otra clave, así que las versiones publicadas deben compilarse siempre con la misma: guarda
+una copia de ese archivo.
+
+### Publicar una actualización
+
+1. Sube el número en [version.properties](version.properties), por ejemplo de `0.1.0` a `0.1.1`.
+2. Compila con `./gradlew :app:assembleRelease`. La APK sale con esa versión en el nombre.
+3. Publica la APK en Releases, con una etiqueta igual a la versión: `v0.1.1`.
+
+Android solo acepta la actualización si la versión no es menor que la instalada y está firmada con la misma clave. Si
+cambia la base de datos (`AppDatabase`), hay que subir su versión y añadir una migración para no perder datos.
 
 ## Pruebas
 

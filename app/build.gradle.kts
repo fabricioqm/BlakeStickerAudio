@@ -1,10 +1,24 @@
 import com.android.build.api.artifact.SingleArtifact
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+/** The version is written once, in version.properties. */
+val appVersion: String = Properties().apply {
+    load(providers.fileContents(rootProject.layout.projectDirectory.file("version.properties")).asText.get().reader())
+}.getProperty("version").orEmpty().trim()
+
+/** The number Android compares to accept an update. It grows with the version: 1.2.3 is 10203. */
+val appVersionCode: Int = Regex("""(\d{1,2})\.(\d{1,2})\.(\d{1,2})""").matchEntire(appVersion)?.destructured
+    ?.let { (major, minor, patch) -> major.toInt() * 10_000 + minor.toInt() * 100 + patch.toInt() }?.takeIf { it > 0 }
+    ?: throw GradleException("La versión de version.properties debe ser como 1.2.3, con cada parte de 0 a 99, y ahora es \"$appVersion\"")
+
+/** The same optimized app, able to run in an emulator. */
+val forEmulator = providers.gradleProperty("emulator").isPresent
 
 /**
  * Privacy guarantee enforced at build time: the build FAILS if the final merged manifest requests any network or
@@ -45,6 +59,9 @@ abstract class VerifyOfflineTask : DefaultTask() {
 
 androidComponents {
     onVariants { variant ->
+        val suffix = (if (variant.buildType == "release") "" else "-${variant.name}") + (if (forEmulator) "-emulador" else "")
+        variant.outputs.forEach { it.outputFileName.set("BlakeStickerAudio-$appVersion$suffix.apk") }
+
         val cap = variant.name.replaceFirstChar { it.uppercase() }
         val verify = tasks.register<VerifyOfflineTask>("verify${cap}Offline") {
             manifest.set(variant.artifacts.get(SingleArtifact.MERGED_MANIFEST))
@@ -66,8 +83,8 @@ android {
         applicationId = "dev.blakestickeraudio"
         minSdk = 30 // Android 11: first version that can encode lossy WebP with transparency at a chosen quality.
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersion
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -84,8 +101,7 @@ android {
             // Signed with the local debug key so the APK can be installed directly.
             signingConfig = signingConfigs.getByName("debug")
             ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
-            // -Pemulator: the same optimized app, able to run in an emulator.
-            if (providers.gradleProperty("emulator").isPresent) ndk { abiFilters += "x86_64" }
+            if (forEmulator) ndk { abiFilters += "x86_64" }
         }
     }
 

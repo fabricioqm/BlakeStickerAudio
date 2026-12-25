@@ -64,7 +64,9 @@ import kotlin.test.assertTrue
 class EngineTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val root = File(context.cacheDir, "engine-test")
-    private val workspace = ProjectWorkspace(File(root, "project"), File(root, "work"))
+    private val reader = SafeReader(context)
+    private val intake = MediaIntake(reader)
+    private val workspace = ProjectWorkspace(File(root, "project"), File(root, "work"), reader)
     private val exporter = ProjectExporter(context, workspace)
     private val colors = listOf(Color.RED, Color.GREEN, Color.BLUE)
 
@@ -131,7 +133,7 @@ class EngineTest {
 
     @Test fun videoRoundTrip() {
         val video = exportVideo()
-        val info = MediaProbe.probe(video)
+        val info = runBlocking { intake.accept(video) }
         assertEquals(SourceKind.VIDEO, info.kind)
         assertTrue(info.hasAudio)
         assertEquals(480 to 480, info.width to info.height)
@@ -220,9 +222,9 @@ class EngineTest {
         assertTrue(ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(sticker.webp))) is AnimatedImageDrawable)
         // …and importing it again must give the same pictures.
         val again = file("again.webp").apply { writeBytes(sticker.webp) }
-        assertEquals(SourceKind.ANIMATION, MediaProbe.probe(again).kind)
+        assertEquals(SourceKind.ANIMATION, intake.accept(again).kind)
         val store = File(workspace.workDir, "again.bsf")
-        FramePreparer.prepare(again, SourceKind.ANIMATION, 0, 3_000_000, store) {}
+        FramePreparer.prepare(reader, again, SourceKind.ANIMATION, 0, 3_000_000, store) {}
         assertNotNull(FrameStore.open(store)).use { frames ->
             for (second in 0..2) {
                 val frame = assertNotNull(frames.bitmap(frames.indexAt(second * 1_000_000L + 500_000)))
@@ -249,7 +251,18 @@ class EngineTest {
             sources = noise, loop = LoopMode.PING_PONG,
             clips = noise.map { VisualClip(id = it.id, sourceId = it.id, windowOutUs = 200_000, outUs = 200_000) },
         )
-        val sticker = exporter.animatedSticker(project, ExportSettings(quality = 90)) {}
+        val seen = ArrayList<Float>()
+        val started = SystemClock.elapsedRealtime()
+        val attempts = ArrayList<Int>()
+        val sticker = exporter.animatedSticker(project, ExportSettings(quality = 90), { attempts += it }) { seen += it }
+        Log.i("EngineTest", "heavy animation: ${SystemClock.elapsedRealtime() - started} ms, ${sticker.fps} fps, quality ${sticker.quality}")
+        val known = seen.filter { it >= 0 }
+        assertEquals(known.sorted(), known, "the progress goes back")
+        assertEquals(1f, known.last())
+        assertTrue(seen.any { it < 0 }, "finding what fits has no known progress")
+        assertTrue(attempts.size > 1)
+        assertEquals((1..attempts.size).toList(), attempts)
+        assertTrue(sticker.fps < project.fps, "it must need a lower frame rate: ${sticker.fps}")
         assertTrue(sticker.fits && sticker.webp.size <= WhatsAppRules.ANIMATED_MAX_BYTES, "size ${sticker.webp.size}")
         assertTrue(sticker.quality < 90)
         assertEquals(4_800.0, assertNotNull(Webp.parse(sticker.webp)).durationMs.toDouble(), 200.0)
@@ -292,7 +305,7 @@ class EngineTest {
         assertTrue(result.opus.size <= 100 * 1024, "size ${result.opus.size}")
 
         val opus = file("sound.opus").apply { writeBytes(result.opus) }
-        assertEquals(SourceKind.AUDIO, MediaProbe.probe(opus).kind)
+        assertEquals(SourceKind.AUDIO, runBlocking { intake.accept(opus) }.kind)
         // Decoding it again must give the same tone, without gaps: 440 cycles per second.
         val decoded = File(workspace.workDir, "decoded.pcm")
         AudioDecoder.decode(opus, decoded)

@@ -14,6 +14,7 @@ data class WhatsAppApp(val packageName: String, val label: String, val version: 
 /** Talks to WhatsApp only through the mechanism it documents: https://github.com/WhatsApp/stickers */
 class WhatsApp(private val context: Context) {
     val authority = "${context.packageName}.stickers"
+    val copies = WhatsAppCopies(context)
 
     fun installed(): List<WhatsAppApp> = APPS.mapNotNull { (id, label) ->
         runCatching {

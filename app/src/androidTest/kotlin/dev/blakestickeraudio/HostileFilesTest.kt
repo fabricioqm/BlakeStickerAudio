@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.blakestickeraudio.media.AudioEncoder
+import dev.blakestickeraudio.media.StillImages
 import dev.blakestickeraudio.model.AudioClip
 import dev.blakestickeraudio.model.AudioOrigin
 import dev.blakestickeraudio.model.ImageLayer
@@ -144,6 +145,19 @@ class HostileFilesTest {
         val pack = importPack(zip(manifest("""{"name":"enorme","image":"1.webp"}""", """{"name":"normal","image":"2.webp","video":"2.mp4"}"""), "1.webp" to webp(4096), "2.webp" to webp(512), "2.mp4" to tone))
         assertEquals(listOf("normal"), pack.stickers.map { it.name })
         assertFalse(pack.stickers.single().hasVideo, "the video was not a video")
+    }
+
+    @Test fun picturesOfAProjectAreReplacedByCleanCopies() {
+        val source = MediaSource("s", SourceKind.IMAGE, "s.webp", "foto.webp", width = 64, height = 64)
+        val clip = VisualClip("c", "s", windowOutUs = 3_000_000, outUs = 3_000_000)
+        val hidden = webp(64) + "HIDDEN".toByteArray()
+        val opened = open(project(base.copy(sources = listOf(source), clips = listOf(clip)), "sources/s.webp" to hidden, "thumb.webp" to "PK\u0003\u0004 not a picture".toByteArray()))
+        val file = graph.projects.workspace(opened.id).sourceFile(opened.sources.single())
+        assertFalse("HIDDEN" in String(file.readBytes(), Charsets.ISO_8859_1), "the file was kept as it came")
+        assertEquals(64, StillImages.load(file, 100).width)
+        assertFalse(graph.projects.thumbnail(opened.id).exists())
+        // What is not a picture makes the whole project be refused.
+        assertFailsWith<IOException> { open(project(base.copy(sources = listOf(source), clips = listOf(clip)), "sources/s.webp" to "PK\u0003\u0004 not a picture".toByteArray())) }
     }
 
     @Test fun stickersCannotBeOpenedForWriting() {

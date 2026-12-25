@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Readers taken over or brought down by a picture. -->
+        <service android:name="dev.blakestickeraudio.media.HostileReader$Crashes" android:exported="false" android:isolatedProcess="true" android:process=":hostile" />
+        <service android:name="dev.blakestickeraudio.media.HostileReader$Hangs" android:exported="false" android:isolatedProcess="true" android:process=":hostile" />
+        <service android:name="dev.blakestickeraudio.media.HostileReader$Lies" android:exported="false" android:isolatedProcess="true" android:process=":hostile" />
+        <service android:name="dev.blakestickeraudio.media.HostileReader$Peeks" android:exported="false" android:isolatedProcess="true" android:process=":hostile" />
+    </application>
+</manifest>

@@ -50,6 +50,11 @@ class ForeignProjectTest {
         }
     }
 
+    @Test fun `only pictures can be used as such`() {
+        val image = project.layers[1] as ImageLayer
+        for (source in listOf("v", "a")) assertFailsWith<IllegalArgumentException> { project.copy(layers = listOf(image.copy(sourceId = source))).checked() }
+    }
+
     @Test fun `repeated and endless lists are rejected`() {
         assertFailsWith<IllegalArgumentException> { project.copy(sources = project.sources + photo).checked() }
         assertFailsWith<IllegalArgumentException> { project.copy(layers = project.layers + TextLayer("c1", "x")).checked() }

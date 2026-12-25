@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
@@ -19,6 +20,7 @@ import dev.blakestickeraudio.media.StickerFile
 import dev.blakestickeraudio.model.ExportSettings
 import dev.blakestickeraudio.model.ExportTarget
 import dev.blakestickeraudio.model.ProjectMode
+import dev.blakestickeraudio.model.SteadyProgress
 import dev.blakestickeraudio.model.StickerProject
 import dev.blakestickeraudio.model.Timeline
 import dev.blakestickeraudio.model.WhatsAppRules
@@ -56,7 +58,11 @@ class ExportViewModel(private val graph: Graph, private val context: Context, va
         private set
     var working by mutableStateOf(false)
         private set
-    var progress by mutableStateOf(-1f)
+    /** Progress of [working], or below zero while it is not known. */
+    var progress by mutableStateOf(SteadyProgress.UNKNOWN)
+        private set
+    /** How many combinations of quality and frame rate it has tried to fit in WhatsApp. */
+    var attempt by mutableIntStateOf(0)
         private set
     var result by mutableStateOf<ExportResult?>(null)
         private set
@@ -102,7 +108,8 @@ class ExportViewModel(private val graph: Graph, private val context: Context, va
         val current = project ?: return
         if (working) return
         working = true
-        progress = -1f
+        progress = SteadyProgress.UNKNOWN
+        attempt = 0
         job = viewModelScope.launch {
             try {
                 result = withContext(thread) { create(current) }
@@ -133,21 +140,23 @@ class ExportViewModel(private val graph: Graph, private val context: Context, va
             return ExportResult.OfProject(file)
         }
         val workspace = graph.projects.workspace(id)
-        workspace.prepare(project) { progress = it }
-        progress = -1f
+        val steady = SteadyProgress { progress = it }
+        // Normally the editor has already prepared everything, and this stage does not even start.
+        workspace.prepare(project, steady.stage(0.3f))
+        val exporting = steady.stage(1f)
         val exporter = ProjectExporter(context, workspace)
         // A new name each time, so no picture cache shows the previous one.
         val stamp = System.currentTimeMillis()
         if (settings.target == ExportTarget.VIDEO) {
             val file = File(folder, "$stamp.mp4")
-            exporter.video(project, settings, file) { progress = it }
+            exporter.video(project, settings, file, exporting)
             return ExportResult.OfVideo(file)
         }
         val image = if (settings.target == ExportTarget.STATIC_STICKER) {
             exporter.staticSticker(project, settings, if (project.mode == ProjectMode.STATIC) 0 else project.editor.playheadUs.coerceIn(0, (Timeline.totalUs(project) - 1).coerceAtLeast(0)))
         } else {
             // When nothing moves WhatsApp wants a normal image, whose size limit is also different.
-            (if (Timeline.isStill(project)) null else exporter.animatedSticker(project, settings) { progress = it }.takeIf { it.animated })
+            (if (Timeline.isStill(project)) null else exporter.animatedSticker(project, settings, { attempt = it }, exporting).takeIf { it.animated })
                 ?: exporter.staticSticker(project, settings)
         }
         val sound = if (settings.includeSound) exporter.stickerSound(project, settings) else null

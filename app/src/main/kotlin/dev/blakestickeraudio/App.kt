@@ -2,6 +2,7 @@ package dev.blakestickeraudio
 
 import android.app.Application
 import android.content.Context
+import android.os.Process
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -13,6 +14,8 @@ import dev.blakestickeraudio.data.ProjectRepository
 import dev.blakestickeraudio.data.SettingsRepository
 import dev.blakestickeraudio.data.StickerLibrary
 import dev.blakestickeraudio.data.WhatsApp
+import dev.blakestickeraudio.media.MediaIntake
+import dev.blakestickeraudio.media.SafeReader
 import dev.blakestickeraudio.ui.importer.GalleryThumbnailFetcher
 import dev.blakestickeraudio.ui.importer.ProjectFactory
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +26,8 @@ import kotlinx.coroutines.launch
 class App : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
+        // The process that opens pictures from outside has no access to the app's files: there is nothing to start there.
+        if (Process.isIsolated()) return
         graph.scope.launch { graph.projects.deleteLeftovers() }
     }
 
@@ -44,8 +49,9 @@ class Graph private constructor(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val database = AppDatabase.open(context)
     val settings = SettingsRepository(context)
-    val projects = ProjectRepository(context, database.projects(), settings)
-    val library = StickerLibrary(context, database.library())
+    private val reader = SafeReader(context)
+    val projects = ProjectRepository(context, database.projects(), settings, reader)
+    val library = StickerLibrary(context, database.library(), MediaIntake(reader))
     val gallery = GalleryRepository(context)
     val whatsApp = WhatsApp(context)
     val factory = ProjectFactory(projects, settings)

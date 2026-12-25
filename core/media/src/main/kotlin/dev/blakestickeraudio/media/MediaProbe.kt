@@ -39,26 +39,19 @@ object MediaProbe {
         if (pixels > GifDecoder.MAX_PIXELS || frames > MAX_FRAMES || pixels * frames > MAX_TOTAL_PIXELS) throw UnsupportedMediaException("La animación es demasiado grande")
     }
 
-    fun probe(file: File): MediaInfo {
-        val head = file.inputStream().use { input -> ByteArray(64).let { it.copyOf(input.read(it).coerceAtLeast(0)) } }
-        if (head.size < 12) throw UnsupportedMediaException("El archivo está vacío o dañado")
-        if (String(head, 0, 3, Charsets.US_ASCII) == "GIF") return probeGif(file)
-        if (Webp.isWebp(head)) {
-            val info = Webp.parse(readAnimation(file)) ?: throw UnsupportedMediaException("El archivo WebP está dañado")
-            if (info.isAnimated) checkAnimation(info.width, info.height, info.frames.size)
-            return MediaInfo(
-                kind = if (info.isAnimated && info.frames.size > 1) SourceKind.ANIMATION else SourceKind.IMAGE,
-                mimeType = "image/webp",
-                width = info.width,
-                height = info.height,
-                durationUs = if (info.isAnimated) info.durationMs * 1000L else 0,
-            )
-        }
-        probeImage(file)?.let { return it }
-        return probeTracks(file)
+    internal fun webp(file: File): MediaInfo {
+        val info = Webp.parse(readAnimation(file)) ?: throw UnsupportedMediaException("El archivo WebP está dañado")
+        if (info.isAnimated) checkAnimation(info.width, info.height, info.frames.size)
+        return MediaInfo(
+            kind = if (info.isAnimated && info.frames.size > 1) SourceKind.ANIMATION else SourceKind.IMAGE,
+            mimeType = "image/webp",
+            width = info.width,
+            height = info.height,
+            durationUs = if (info.isAnimated) info.durationMs * 1000L else 0,
+        )
     }
 
-    private fun probeGif(file: File): MediaInfo {
+    internal fun gif(file: File): MediaInfo {
         val decoder = GifDecoder(readAnimation(file))
         var frames = 0
         var duration = 0L
@@ -73,17 +66,8 @@ object MediaProbe {
         return MediaInfo(kind, "image/gif", decoder.width, decoder.height, if (frames > 1) duration else 0)
     }
 
-    private fun probeImage(file: File): MediaInfo? = runCatching {
-        var result: MediaInfo? = null
-        // Decoding a tiny version is the only way to get the size with the photo's rotation applied.
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
-            result = MediaInfo(SourceKind.IMAGE, info.mimeType, info.size.width, info.size.height)
-            decoder.setTargetSampleSize(max(1, max(info.size.width, info.size.height) / 64))
-        }
-        result
-    }.getOrNull()
-
-    private fun probeTracks(file: File): MediaInfo {
+    /** Of a video or sound. Android reads it in a process of its own, isolated from the app. */
+    fun tracks(file: File): MediaInfo {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(file.path)
@@ -129,17 +113,23 @@ object MediaProbe {
 }
 
 object StillImages {
+    /** The largest picture the app uses, when exporting. */
+    const val MAX_SIDE = 2560
+
+    /** Size of a picture reduced to [maxSide], or its own if it already fits. */
+    internal fun within(width: Int, height: Int, maxSide: Int): Pair<Int, Int> {
+        val longest = max(width, height)
+        if (longest <= maxSide) return width to height
+        val scale = maxSide.toFloat() / longest
+        return max(1, (width * scale).roundToInt()) to max(1, (height * scale).roundToInt())
+    }
+
     /** Decodes an image with its rotation applied, never larger than [maxSide]. */
     fun load(file: File, maxSide: Int): Bitmap =
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.isMutableRequired = false
-            val longest = max(info.size.width, info.size.height)
-            if (longest > maxSide) {
-                val scale = maxSide.toFloat() / longest
-                decoder.setTargetSize(
-                    max(1, (info.size.width * scale).roundToInt()), max(1, (info.size.height * scale).roundToInt()),
-                )
-            }
+            val (width, height) = within(info.size.width, info.size.height, maxSide)
+            if (width != info.size.width) decoder.setTargetSize(width, height)
         }.let { if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false) }
 }

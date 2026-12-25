@@ -1,5 +1,6 @@
 package dev.blakestickeraudio.ui.library
 
+import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -34,9 +35,11 @@ import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +62,7 @@ import dev.blakestickeraudio.data.Sticker
 import dev.blakestickeraudio.data.StickerLibrary
 import dev.blakestickeraudio.data.WhatsApp
 import dev.blakestickeraudio.data.WhatsAppApp
+import dev.blakestickeraudio.data.WhatsAppCopies
 import dev.blakestickeraudio.design.ActionRow
 import dev.blakestickeraudio.design.ConfirmDialog
 import dev.blakestickeraudio.design.EmptyState
@@ -68,6 +72,7 @@ import dev.blakestickeraudio.design.Panel
 import dev.blakestickeraudio.design.RoundAction
 import dev.blakestickeraudio.design.SectionTitle
 import dev.blakestickeraudio.design.Sheet
+import dev.blakestickeraudio.design.SoftButton
 import dev.blakestickeraudio.design.Studio
 import dev.blakestickeraudio.design.TextDialog
 import dev.blakestickeraudio.design.TopBar
@@ -219,6 +224,9 @@ private fun WhatsAppPanel(pack: PackWithStickers, onMessage: (String) -> Unit) {
     var apps by remember { mutableStateOf<List<WhatsAppApp>?>(null) }
     var added by remember { mutableStateOf<Set<Pair<String, String>>>(emptySet()) }
     val parts = remember(pack) { pack.parts }
+    val copies by whatsApp.copies.contents.collectAsStateWithLifecycle()
+    // What WhatsApp is being asked, to know what its answer is about: it could even recreate this screen meanwhile.
+    var asked by rememberSaveable { mutableStateOf<List<String>?>(null) }
 
     LifecycleResumeEffect(Unit) {
         checks++
@@ -239,7 +247,23 @@ private fun WhatsAppPanel(pack: PackWithStickers, onMessage: (String) -> Unit) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         checks++
         val problem = result.data?.getStringExtra("validation_error")
-        if (problem != null) onMessage("WhatsApp no aceptó el paquete: $problem")
+        val accepted = result.resultCode == Activity.RESULT_OK && problem == null
+        asked?.let { (app, identifier) ->
+            whatsApp.copies.answered(app, identifier, accepted)
+            if (problem != null) onMessage("WhatsApp no aceptó el paquete: $problem")
+            // It can answer that it already has the pack, without looking at what is new in it.
+            else if (accepted && result.data?.hasExtra("already_added") == true) onMessage("WhatsApp responde que ya lo tiene. Si los cambios no aparecen, quita allí el paquete y añádelo otra vez.")
+        }
+        asked = null
+    }
+    fun send(app: WhatsAppApp, identifier: String, name: String) {
+        whatsApp.copies.ask(app.packageName, identifier)
+        asked = listOf(app.packageName, identifier)
+        runCatching { launcher.launch(whatsApp.addIntent(app, identifier, name)) }.onFailure {
+            whatsApp.copies.answered(app.packageName, identifier, accepted = false)
+            asked = null
+            onMessage("Esta versión de WhatsApp no admite paquetes de otras apps")
+        }
     }
 
     Panel(Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -267,16 +291,10 @@ private fun WhatsAppPanel(pack: PackWithStickers, onMessage: (String) -> Unit) {
                         apps!!.isEmpty() -> Hint("WhatsApp no está instalado en este teléfono.", icon = Icons.Rounded.Info)
                         else -> for (app in apps!!) {
                             if (app.packageName to identifier in added) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.CheckCircle, null, Modifier.size(20.dp), tint = Studio.Good)
-                                    Box(Modifier.width(8.dp))
-                                    Text("Añadido a ${app.label}", style = MaterialTheme.typography.titleSmall)
-                                }
+                                val copy = copies[WhatsAppCopies.key(app.packageName, identifier)]
+                                InWhatsApp(app, current = copy?.let { it == WhatsAppCopies.contentsOf(pack, parts, part) }) { send(app, identifier, name) }
                             } else {
-                                MainButton("Añadir a ${app.label}", {
-                                    runCatching { launcher.launch(whatsApp.addIntent(app, identifier, name)) }
-                                        .onFailure { onMessage("Esta versión de WhatsApp no admite paquetes de otras apps") }
-                                }, Modifier.fillMaxWidth())
+                                MainButton("Añadir a ${app.label}", { send(app, identifier, name) }, Modifier.fillMaxWidth())
                             }
                         }
                     }
@@ -294,5 +312,26 @@ private fun WhatsAppPanel(pack: PackWithStickers, onMessage: (String) -> Unit) {
                 )
             }
         }
+    }
+}
+
+/** A pack WhatsApp already has. [current] is null when it was added before the app kept count of it. */
+@Composable
+private fun InWhatsApp(app: WhatsAppApp, current: Boolean?, onUpdate: () -> Unit) {
+    val changed = current == false
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (changed) Icons.Rounded.Sync else Icons.Rounded.CheckCircle, null, Modifier.size(20.dp), tint = if (changed) Studio.Graphics else Studio.Good)
+        Box(Modifier.width(8.dp))
+        Text(
+            if (changed) "Hay cambios que ${app.label} todavía no tiene" else if (current == true) "En ${app.label} y al día" else "Añadido a ${app.label}",
+            Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+        )
+        // Reading the pack does not prove that WhatsApp shows it: it can always be sent once more.
+        if (current == true) TextButton(onUpdate) { Text("Volver a enviar", color = Studio.TextSoft) }
+    }
+    when (current) {
+        true -> Unit
+        false -> MainButton("Actualizar en ${app.label}", onUpdate, Modifier.fillMaxWidth(), icon = Icons.Rounded.Sync)
+        null -> SoftButton("Actualizar en ${app.label}", onUpdate, Modifier.fillMaxWidth(), icon = Icons.Rounded.Sync)
     }
 }

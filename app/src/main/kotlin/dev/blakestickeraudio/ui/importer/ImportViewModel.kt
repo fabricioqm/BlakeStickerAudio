@@ -116,10 +116,10 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
     fun create(mode: ProjectMode, picks: List<Picked>, onCreated: (String) -> Unit) {
         toDecide.value = null
         job = viewModelScope.launch {
-            work.value = Work("Copiando los originales", -1f)
+            work.value = Work(COPYING, -1f)
             try {
                 val pack = packId?.let { graph.library.pack(it)?.pack }
-                val added = graph.factory.create(mode, picks, pack) { work.value = Work("Copiando los originales", it) }
+                val added = graph.factory.create(mode, picks, pack) { work.value = Work(COPYING, it) }
                 selection.value = emptyList()
                 added.failures.firstOrNull()?.let { message.value = it }
                 onCreated(added.project.id)
@@ -137,5 +137,6 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
 
     companion object {
         const val MAX_FILES = 30
+        private const val COPYING = "Copiando y comprobando"
     }
 }

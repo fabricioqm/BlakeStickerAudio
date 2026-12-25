@@ -151,6 +151,13 @@ object Timeline {
         return LongArray(count) { it * 1_000_000L / fps }
     }
 
+    /**
+     * Of [count] frames drawn at [fps], which ones to keep for a lower [rate]: the closest to each instant. Their own times
+     * are still the right ones, so nothing speeds up or slows down.
+     */
+    fun framesAt(count: Int, fps: Int, rate: Int): List<Int> =
+        List(max(1, Math.round(count * rate / fps.toDouble()).toInt())) { Math.round(it * fps / rate.toDouble()).toInt().coerceAtMost(count - 1) }.distinct()
+
     fun quantize(timeUs: Long, fps: Int): Long = (timeUs * fps / 1_000_000L) * 1_000_000L / fps
 }
 

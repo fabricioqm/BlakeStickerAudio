@@ -1,15 +1,13 @@
 package dev.blakestickeraudio.data
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import dev.blakestickeraudio.codec.OggOpus
 import dev.blakestickeraudio.codec.Webp
-import dev.blakestickeraudio.media.MediaProbe
+import dev.blakestickeraudio.media.MediaIntake
 import dev.blakestickeraudio.media.ProjectExporter
 import dev.blakestickeraudio.media.room
 import dev.blakestickeraudio.model.AutomaticName
-import dev.blakestickeraudio.model.SourceKind
 import dev.blakestickeraudio.model.WhatsAppRules
 import dev.blakestickeraudio.model.printable
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +23,6 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.ByteBuffer
 import java.util.zip.ZipOutputStream
 
 data class PackWithStickers(val pack: Pack, val stickers: List<Sticker>) {
@@ -45,7 +42,7 @@ class NewSticker(
 )
 
 /** The stickers and packs created with the app. */
-class StickerLibrary(private val context: Context, private val dao: LibraryDao) {
+class StickerLibrary(private val context: Context, private val dao: LibraryDao, private val intake: MediaIntake) {
     private val root = File(context.filesDir, "stickers")
 
     val stickers: Flow<List<Sticker>> = dao.stickers()
@@ -109,7 +106,7 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao) 
     suspend fun attachVideo(id: String, source: File) = withContext(Dispatchers.IO) {
         val sticker = dao.sticker(id) ?: return@withContext
         source.copyTo(video(id), overwrite = true)
-        dao.save(sticker.copy(hasVideo = true, updatedAt = System.currentTimeMillis()))
+        dao.save(sticker.copy(hasVideo = true))
     }
 
     suspend fun edit(id: String, name: String, emojis: String) {
@@ -238,16 +235,19 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao) 
             val used = HashSet<String>()
             fun file(name: String?): File? = name?.takeIf { SAFE_NAME.matches(it) && used.add(it) }?.let { File(temporary, it) }?.takeIf { it.isFile }
             val positions = HashMap<Int, String>()
-            manifest.stickers.take(MAX_STICKERS).forEachIndexed { index, entry ->
+            val pictures = manifest.stickers.take(MAX_STICKERS).mapIndexedNotNull { index, entry -> file(entry.image)?.let { Triple(index, entry, it) } }
+            // A few at a time: there may be hundreds, and each one is read whole.
+            for (group in pictures.chunked(20)) for ((picture, webp) in group.zip(usable(group.map { it.third }))) {
                 ensureActive()
-                val webp = file(entry.image)?.readBytes()?.takeIf { isUsable(it) } ?: return@forEachIndexed
+                val (index, entry) = picture
+                if (webp == null) continue
                 val sound = file(entry.sound)?.takeIf { it.length() <= WhatsAppRules.SOUND_MAX_BYTES }?.readBytes()?.takeIf { OggOpus.durationMs(it) > 0 }
                 val sticker = save(NewSticker(clean(entry.name).ifEmpty { "Sticker ${index + 1}" }, webp, sound, clean(entry.emojis).take(40)))
                 ids += sticker.id
                 positions[index] = sticker.id
                 file(entry.video)?.let { video ->
                     temporary.room()
-                    if (isVideo(video)) attachVideo(sticker.id, video)
+                    if (intake.isVideo(video)) attachVideo(sticker.id, video)
                     video.delete()
                 }
             }
@@ -264,17 +264,17 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao) 
         }
     }
 
-    private fun isUsable(webp: ByteArray): Boolean {
-        val info = Webp.parse(webp) ?: return false
-        // A sticker measures 512: much larger ones only serve to exhaust the memory of whoever opens them.
-        if (info.width !in 1..MAX_SIDE || info.height !in 1..MAX_SIDE) return false
-        if (info.isAnimated) {
-            return runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(webp))) }.isSuccess
+    /** The contents of each sticker, or null if it is not one or does not open well. */
+    private suspend fun usable(files: List<File>): List<ByteArray?> {
+        val stickers = files.map { file ->
+            file.readBytes().takeIf { webp ->
+                // A sticker measures 512: much larger ones only serve to exhaust the memory of whoever opens them.
+                Webp.parse(webp)?.let { it.width in 1..MAX_SIDE && it.height in 1..MAX_SIDE } == true
+            }
         }
-        return BitmapFactory.decodeByteArray(webp, 0, webp.size) != null
+        val good = intake.usable(stickers.filterNotNull()).iterator()
+        return stickers.map { webp -> webp?.takeIf { good.next() } }
     }
-
-    private fun isVideo(file: File) = runCatching { MediaProbe.probe(file).kind == SourceKind.VIDEO }.getOrDefault(false)
 
     suspend fun storageBytes(): Long = withContext(Dispatchers.IO) { root.sizeOnDisk() }
 

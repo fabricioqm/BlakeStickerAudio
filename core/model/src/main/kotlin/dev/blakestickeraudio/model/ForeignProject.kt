@@ -25,7 +25,9 @@ fun StickerProject.checked(): StickerProject {
     val files = sources.map { it.fileName } + clips.flatMap { listOfNotNull(it.maskFile, it.frameMasksFile) } + layers.mapNotNull { (it as? ImageLayer)?.maskFile }
     require(
         (ids + sources.map { it.id }).all(SafeName::matches) && files.all(SafeFileName::matches) &&
-            ids.toSet().size == ids.size && sources.distinctBy { it.id }.size == sources.size,
+            ids.toSet().size == ids.size && sources.distinctBy { it.id }.size == sources.size &&
+            // Only pictures are checked as such: no other file can be used as one.
+            layers.filterIsInstance<ImageLayer>().all { layer -> source(layer.sourceId)?.let { it.kind == SourceKind.IMAGE } != false },
     ) { "El proyecto está dañado" }
     val known = sources.map {
         it.copy(

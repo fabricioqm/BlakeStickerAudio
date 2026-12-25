@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -152,6 +153,10 @@ fun SettingsScreen(onMessage: (String) -> Unit) {
                 ActionRow(
                     Icons.Rounded.Shield, if (online) "La app puede conectarse a Internet" else "Todo se queda en tu teléfono", {}, enabled = true,
                     detail = if (online) null else "La app no tiene permiso de Internet. Quitar fondos también funciona sin conexión.",
+                )
+                ActionRow(
+                    Icons.Rounded.VerifiedUser, "Cada archivo se comprueba antes de usarlo", {}, enabled = true,
+                    detail = "Las fotos se abren aparte, sin acceso a tus datos, y se guarda una copia limpia: sin nada escondido ni el lugar donde se tomaron.",
                 )
             }
             SectionTitle("Acerca de")

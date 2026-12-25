@@ -12,6 +12,7 @@ import android.os.Process
 import dev.blakestickeraudio.data.PackWithStickers
 import dev.blakestickeraudio.data.Sticker
 import dev.blakestickeraudio.data.WhatsApp
+import dev.blakestickeraudio.data.WhatsAppCopies
 import dev.blakestickeraudio.graph
 import dev.blakestickeraudio.model.WhatsAppRules
 import kotlinx.coroutines.flow.first
@@ -29,7 +30,9 @@ import java.io.FileNotFoundException
  * declare it and give it to itself. That is why who asks is also checked here.
  */
 class StickerProvider : ContentProvider() {
-    private class Offer(val identifier: String, val name: String, val pack: PackWithStickers, val part: WhatsAppRules.PackPart<Sticker>)
+    private class Offer(
+        val identifier: String, val name: String, val pack: PackWithStickers, val part: WhatsAppRules.PackPart<Sticker>, val contents: String,
+    )
 
     override fun onCreate() = true
 
@@ -49,7 +52,8 @@ class StickerProvider : ContentProvider() {
 
     private fun offers(pack: PackWithStickers): List<Offer> {
         val parts = pack.parts
-        return parts.filter { it.isReady }.map { Offer("${pack.pack.id}-${it.key}", WhatsApp.partName(pack.pack, parts, it), pack, it) }
+        return parts.filter { it.isReady }
+            .map { Offer("${pack.pack.id}-${it.key}", WhatsApp.partName(pack.pack, parts, it), pack, it, WhatsAppCopies.contentsOf(pack, parts, it)) }
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): Cursor {
@@ -58,7 +62,10 @@ class StickerProvider : ContentProvider() {
         val cursor = when {
             path == listOf("metadata") -> packs(runBlocking { context!!.graph.library.packs.first() }.flatMap(::offers))
             path.size == 2 && path[0] == "metadata" -> packs(listOfNotNull(offer(path[1])))
-            path.size == 2 && path[0] == "stickers" -> stickers(offer(path[1]))
+            path.size == 2 && path[0] == "stickers" -> offer(path[1]).let { offer ->
+                callingPackage?.takeIf { offer != null && WhatsApp.isWhatsApp(it) }?.let { context!!.graph.whatsApp.copies.read(it, offer!!.identifier, offer.contents) }
+                stickers(offer)
+            }
             else -> throw IllegalArgumentException("Unknown URI: $uri")
         }
         cursor.setNotificationUri(context!!.contentResolver, uri)

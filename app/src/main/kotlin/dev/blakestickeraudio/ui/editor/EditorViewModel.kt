@@ -240,7 +240,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         }
     }
 
-    fun add(picks: List<Picked>, purpose: ImportPurpose) = work("Copiando los originales") {
+    fun add(picks: List<Picked>, purpose: ImportPurpose) = work("Copiando y comprobando") {
         val before = project ?: return@work
         val replacing = (selection as? Selection.Sound)?.clip
         val forSound = purpose == ImportPurpose.AUDIO || purpose == ImportPurpose.REPLACE_AUDIO

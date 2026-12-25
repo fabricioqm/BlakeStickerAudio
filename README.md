@@ -13,7 +13,7 @@ teléfono: la app no pide permiso de Internet, y la compilación falla si alguna
 | **Importar** | Galería por fechas, archivos del teléfono y contenido compartido desde otras apps. |
 | **Ajustes** | Valores para proyectos nuevos, exportación, galería, almacenamiento, límites de WhatsApp y licencias. |
 
-Los originales se copian sin tocarlos: la parte elegida, los recortes, la velocidad, los fotogramas quitados y los fondos
+Los videos, GIF y sonidos se copian tal cual, y de las fotos se guarda una copia limpia (ver [Seguridad](#seguridad)). Editar nunca los cambia: la parte elegida, los recortes, la velocidad, los fotogramas quitados y los fondos
 eliminados se pueden cambiar o deshacer después.
 
 Los stickers toman el nombre de su paquete. Desde un paquete, **+** abre la galería: la foto elegida pasa por el editor y
@@ -74,6 +74,13 @@ La app usa únicamente lo que WhatsApp permite a las apps de stickers (<https://
 - Para que el sonido se oiga en cualquier app está la exportación **Video con sonido** (MP4). Se envía como video, no
   como sticker, y no tiene transparencia.
 
+### Actualizar un paquete que ya está en WhatsApp
+
+WhatsApp guarda su propia copia de cada paquete. Al añadir, quitar o editar stickers, la pantalla del paquete avisa de que
+WhatsApp tiene la versión anterior y ofrece **Actualizar en WhatsApp**, que vuelve a abrir su confirmación. La app sabe qué
+versión tiene porque recuerda lo último que WhatsApp leyó (`WhatsAppCopies`). No hay ninguna forma oficial de quitar un
+paquete desde fuera: eso se hace en WhatsApp.
+
 ## Instalar
 
 Descarga la APK de la [última versión](https://github.com/fabricioqm/BlakeStickerAudio/releases/latest) y ábrela en un
@@ -113,6 +120,13 @@ cambia la base de datos (`AppDatabase`), hay que subir su versión y añadir una
 - Los paquetes solo se entregan a WhatsApp y a WhatsApp Business: se comprueba qué app los pide.
 - Los paquetes y proyectos que llegan de fuera se tratan como desconocidos. Se revisan nombres, tamaños y valores antes de
   guardarlos, y se descartan enteros si algo no encaja. Los que abre otra app piden confirmación.
+- Cada archivo se identifica por su contenido, no por su nombre: programas y documentos disfrazados se rechazan.
+- Las fotos y los WebP los abre un proceso aislado (`PictureReaderService`), sin permisos, sin red y sin acceso a los archivos
+  de la app. De él solo salen píxeles, con los que se escribe una copia limpia de cada foto: sin datos escondidos ni ubicación. Si un
+  archivo lo bloquea o lo hace caer, se descarta. Los videos, los sonidos y las fotos HEIC/AVIF los abre Android en sus
+  propios servicios, separados de la app.
+- Los stickers de un paquete importado se prueban enteros en ese proceso, pero se guardan como llegan: rehacerlos los
+  estropearía. Nada de esto es un antivirus: conviene tener Android actualizado.
 - La versión de Gradle se descarga comprobando su huella (`distributionSha256Sum`). Al cambiar de versión hay que cambiar
   las dos.
 
@@ -132,7 +146,8 @@ sustituyen a una prueba con WhatsApp instalado.
 
 El desarrollo se ha probado en emuladores con Android 14. Falta confirmar:
 
-- Añadir un paquete a WhatsApp y oír el sonido al tocar el sticker, también desde el teléfono de quien lo recibe.
+- Oír el sonido al tocar el sticker en el teléfono de quien lo recibe. Añadir un paquete a WhatsApp ya está confirmado.
+- Cómo responde WhatsApp a **Actualizar en WhatsApp**: se ha probado con una app que lo imita.
 - Los colores de los videos: en el emulador algunos tonos varían un poco respecto al original.
 - El tiempo y la memoria al quitar el fondo de fotos con el modelo preciso, y el rendimiento con videos largos.
 

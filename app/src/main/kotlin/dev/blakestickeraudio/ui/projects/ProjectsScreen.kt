@@ -124,7 +124,7 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onCreate: () -> Unit, onImport: (Ur
         ProjectDialog.MENU -> Sheet({ dialog = null }, project.name) {
             ActionRow(Icons.Rounded.Edit, "Cambiar nombre", { dialog = ProjectDialog.RENAME })
             ActionRow(Icons.Rounded.ContentCopy, "Duplicar", { run("Duplicando") { graph.projects.duplicate(project.id) } })
-            ActionRow(Icons.Rounded.SaveAlt, "Guardar como archivo", { run("Preparando el archivo") { save(write(project)) } }, detail = "Editable, con los originales y todas las capas")
+            ActionRow(Icons.Rounded.SaveAlt, "Guardar como archivo", { run("Preparando el archivo") { save(write(project)) } }, detail = "Editable, con sus fotos, videos, sonidos y capas")
             ActionRow(Icons.Rounded.IosShare, "Compartir proyecto editable", {
                 run("Preparando el archivo") { Sharing.send(context, write(project), "application/octet-stream", "Compartir el proyecto") }
             })

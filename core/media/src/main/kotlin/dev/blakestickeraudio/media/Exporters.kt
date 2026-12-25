@@ -14,6 +14,7 @@ import dev.blakestickeraudio.codec.OggOpus
 import dev.blakestickeraudio.codec.Pcm
 import dev.blakestickeraudio.codec.Webp
 import dev.blakestickeraudio.model.ExportSettings
+import dev.blakestickeraudio.model.SteadyProgress
 import dev.blakestickeraudio.model.StickerProject
 import dev.blakestickeraudio.model.Timeline
 import dev.blakestickeraudio.model.WhatsAppRules
@@ -78,57 +79,75 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
     /**
      * Animated sticker: one animation cycle, 10 seconds at most. With automatic fitting on, it first lowers the quality
      * and only then the frame rate.
+     *
+     * @param onAttempt called with 1, 2, 3… each time it tries other settings to fit in WhatsApp
+     * @param onProgress from 0 to 1, or [SteadyProgress.UNKNOWN] during those attempts
      */
-    suspend fun animatedSticker(project: StickerProject, settings: ExportSettings, onProgress: (Float) -> Unit): StickerFile {
+    suspend fun animatedSticker(
+        project: StickerProject, settings: ExportSettings, onAttempt: (Int) -> Unit = {}, onProgress: (Float) -> Unit,
+    ): StickerFile {
         val durationUs = min(Timeline.cycleUs(project), WhatsAppRules.MAX_ANIMATION_MS * 1000L)
-        val rates = buildList {
-            add(project.fps.coerceIn(1, 60))
-            if (settings.autoFit) addAll(listOf(15, 12, 10, 8, 6).filter { it < project.fps })
-        }
+        val fps = project.fps.coerceIn(1, 60)
+        val times = Timeline.frameTimes(durationUs, fps)
+        val progress = SteadyProgress(onProgress)
         val raw = File(workspace.workDir, "export.raw")
-        var best: StickerFile? = null
         try {
-            for ((attempt, fps) in rates.withIndex()) {
-                val times = Timeline.frameTimes(durationUs, fps)
-                RawFrames(raw, size, times.size).use { frames ->
-                    ProjectAssets(context, workspace, exporting = true).use { assets ->
-                        val frame = StickerFrame(project, ProjectRenderer(assets))
-                        for ((index, time) in times.withIndex()) {
-                            currentCoroutineContext().ensureActive()
-                            frames.put(index, frame.draw(time))
-                            onProgress(0.6f * (index + 1) / times.size)
-                        }
+            return RawFrames(raw, size, times.size).use { frames ->
+                val drawing = progress.stage(0.6f)
+                ProjectAssets(context, workspace, exporting = true).use { assets ->
+                    val frame = StickerFrame(project, ProjectRenderer(assets))
+                    for ((index, time) in times.withIndex()) {
+                        currentCoroutineContext().ensureActive()
+                        frames.put(index, frame.draw(time))
+                        drawing((index + 1f) / times.size)
                     }
-                    val parts = frames.changes(times, durationUs)
-                    val result = encode(frames, parts, settings, fps, isLastRate = attempt == rates.lastIndex, onProgress)
-                    if (result != null) best = result
                 }
-                if (best != null) break
+                fit(frames, times, durationUs, fps, settings, onAttempt, progress.stage(1f))
             }
         } finally {
             raw.delete()
         }
-        return best ?: throw IOException("No se pudo crear el sticker")
     }
 
-    private suspend fun encode(
-        frames: RawFrames, parts: List<Part>, settings: ExportSettings, fps: Int, isLastRate: Boolean, onProgress: (Float) -> Unit,
-    ): StickerFile? {
+    /** Chooses the frame rate and the quality. Drawing is the slow part: every rate is tried with the frames already drawn. */
+    private suspend fun fit(
+        frames: RawFrames, times: LongArray, durationUs: Long, fps: Int, settings: ExportSettings, onAttempt: (Int) -> Unit, onProgress: (Float) -> Unit,
+    ): StickerFile {
         val limit = WhatsAppRules.ANIMATED_MAX_BYTES
+        var rate = fps
         var quality = settings.quality.coerceIn(1, 100)
-        if (settings.autoFit) {
-            val estimated = largestQuality(frames, parts, quality, (limit * 0.95f).toInt())
-            // Below this quality, fewer frames look better than worse ones.
-            if (estimated < MIN_GOOD_QUALITY && !isLastRate) return null
-            quality = estimated
+        var parts = frames.changes(times.indices.toList(), times, durationUs)
+        var attempt = 0
+        fun tryAgain() {
+            onAttempt(++attempt)
+            onProgress(SteadyProgress.UNKNOWN)
         }
+        if (settings.autoFit) {
+            val slower = LOWER_RATES.filter { it < fps }.iterator()
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                tryAgain()
+                val estimated = largestQuality(frames, parts, quality, (limit * 0.95f).toInt())
+                // Below this quality, fewer frames look better than worse ones.
+                if (estimated >= MIN_GOOD_QUALITY || estimated == quality || !slower.hasNext()) {
+                    quality = estimated
+                    break
+                }
+                rate = slower.next()
+                parts = frames.changes(Timeline.framesAt(times.size, fps, rate), times, durationUs)
+            }
+        }
+        // The estimate is almost always right. When it is not, what is left cannot be known.
+        var report = onProgress
         while (true) {
-            val data = assemble(frames, parts, quality) { onProgress(0.65f + 0.35f * it) }
+            val data = assemble(frames, parts, quality, report)
             val fits = data.size <= limit
             if (fits || !settings.autoFit || quality <= 1) {
-                return StickerFile(data, parts.size > 1, parts.sumOf { it.durationMs }, parts.size, quality, fps, fits)
+                return StickerFile(data, parts.size > 1, parts.sumOf { it.durationMs }, parts.size, quality, rate, fits)
             }
             quality = max(1, min(quality - 2, (quality * 0.85f).toInt()))
+            tryAgain()
+            report = { onProgress(SteadyProgress.UNKNOWN) }
         }
     }
 
@@ -351,23 +370,23 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
             view.get(into)
         }
 
-        /** Joins identical frames and finds the smallest area that changes in each of the others. */
-        fun changes(times: LongArray, durationUs: Long): List<Part> {
+        /** Of the frames [shown], joins the identical ones and finds the smallest area that changes in each of the others. */
+        fun changes(shown: List<Int>, times: LongArray, durationUs: Long): List<Part> {
             val parts = ArrayList<Part>()
             var area: Rect? = Rect(0, 0, side, side)
             var start = 0
             fun close(end: Int) {
-                val from = times[start] / 1000
-                val to = (if (end < times.size) times[end] else durationUs) / 1000
-                parts += Part(start, area!!, max(WhatsAppRules.MIN_FRAME_MS, (to - from).toInt()))
+                val from = times[shown[start]] / 1000
+                val to = (if (end < shown.size) times[shown[end]] else durationUs) / 1000
+                parts += Part(shown[start], area!!, max(WhatsAppRules.MIN_FRAME_MS, (to - from).toInt()))
             }
-            for (index in 1 until times.size) {
-                val changed = difference(index - 1, index) ?: continue
+            for (index in 1 until shown.size) {
+                val changed = difference(shown[index - 1], shown[index]) ?: continue
                 close(index)
                 start = index
                 area = changed
             }
-            close(times.size)
+            close(shown.size)
             return parts
         }
 
@@ -414,6 +433,7 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
     companion object {
         private const val SAMPLES = 8
         private const val MIN_GOOD_QUALITY = 30
+        private val LOWER_RATES = listOf(15, 12, 10, 8, 6)
 
         /** Pack icon shown in WhatsApp's sticker tray: a small PNG below 50 KB. */
         fun trayIcon(sticker: Bitmap): ByteArray {

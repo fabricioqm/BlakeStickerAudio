@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.blakestickeraudio.codec.OggOpus
 import dev.blakestickeraudio.codec.Webp
 import dev.blakestickeraudio.data.NewSticker
+import dev.blakestickeraudio.data.WhatsAppCopies
 import dev.blakestickeraudio.media.AudioEncoder
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -122,6 +123,40 @@ class WhatsAppContractTest {
         // A sticker from another pack cannot be read through this one.
         assertFailsWith<FileNotFoundException> { bytes("stickers_asset/$identifier/$lonely.webp") }
         assertFailsWith<FileNotFoundException> { bytes("stickers_asset/$identifier/..%2F..%2Fdatabases%2Fapp.webp") }
+    }
+
+    @Test fun theAppKnowsWhatWhatsAppHasOfEachPack() = runBlocking {
+        val still = List(3) { add("F$it", still(Color.rgb(50 * it, 9, 9))) }
+        val id = pack("Copias", still)
+        val copies = WhatsAppCopies(context)
+        val app = "test.${System.nanoTime()}"
+        fun contents(): String = runBlocking { assertNotNull(library.pack(id)) }.let { WhatsAppCopies.contentsOf(it, it.parts, it.parts.first()) }
+        fun known() = copies.contents.value[WhatsAppCopies.key(app, "$id-s1")]
+
+        // What WhatsApp reads while it asks only counts if the user accepts.
+        val first = contents()
+        assertNull(known())
+        copies.ask(app, "$id-s1")
+        copies.read(app, "$id-s1", first)
+        copies.answered(app, "$id-s1", accepted = false)
+        assertNull(known())
+        copies.ask(app, "$id-s1")
+        copies.read(app, "$id-s1", first)
+        copies.answered(app, "$id-s1", accepted = true)
+        assertEquals(first, known())
+
+        // Animated stickers go in another part: this one has nothing new.
+        library.addToPack(id, List(3) { add("A$it", animated()) })
+        assertEquals(first, contents())
+        library.addToPack(id, listOf(add("Nuevo", still(Color.GREEN))))
+        val second = contents()
+        assertTrue(second != first, "a new sticker is a change")
+        library.updatePack(id) { it.copy(name = "Otro nombre") }
+        assertTrue(contents() != second, "the name is a change")
+        // WhatsApp can also update on its own, without asking. It is remembered after closing the app.
+        copies.read(app, "$id-s1", contents())
+        assertEquals(contents(), known())
+        assertEquals(contents(), WhatsAppCopies(context).contents.value[WhatsAppCopies.key(app, "$id-s1")])
     }
 
     /** Export and import, as when moving to another phone. */

@@ -5,8 +5,9 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
-import dev.blakestickeraudio.media.MediaProbe
+import dev.blakestickeraudio.media.MediaIntake
 import dev.blakestickeraudio.media.ProjectWorkspace
+import dev.blakestickeraudio.media.SafeReader
 import dev.blakestickeraudio.media.room
 import dev.blakestickeraudio.model.AudioClip
 import dev.blakestickeraudio.model.ExportSettings
@@ -17,6 +18,7 @@ import dev.blakestickeraudio.model.EditorState
 import dev.blakestickeraudio.model.ProjectJson
 import dev.blakestickeraudio.model.ProjectMode
 import dev.blakestickeraudio.model.SafeFileName
+import dev.blakestickeraudio.model.SourceKind
 import dev.blakestickeraudio.model.StickerProject
 import dev.blakestickeraudio.model.Timeline
 import dev.blakestickeraudio.model.checked
@@ -46,14 +48,16 @@ class ProjectRepository(
     private val context: Context,
     private val dao: ProjectDao,
     private val settings: SettingsRepository,
+    private val reader: SafeReader,
 ) {
+    private val intake = MediaIntake(reader)
     private val root = File(context.filesDir, "projects")
     private val work = File(context.cacheDir, "work")
     private val writing = Mutex()
 
     val projects: Flow<List<ProjectSummary>> = dao.projects()
 
-    fun workspace(id: String) = ProjectWorkspace(folder(id), File(work, id))
+    fun workspace(id: String) = ProjectWorkspace(folder(id), File(work, id), reader)
     fun thumbnail(id: String) = File(folder(id), "thumb.webp")
     private fun folder(id: String): File {
         require(id.isNotEmpty() && id.all { it.isLetterOrDigit() }) { "Identificador no válido" }
@@ -128,7 +132,7 @@ class ProjectRepository(
         temporary.renameTo(thumbnail(id))
     }
 
-    /** Copies an original file into the project, untouched, and finds out what it contains. */
+    /** Copies a file into the project and finds out what it contains. Of a photo, a clean copy is kept: see [MediaIntake]. */
     suspend fun addSource(projectId: String, uri: Uri): MediaSource = withContext(Dispatchers.IO) {
         var name = "Archivo"
         if (uri.scheme == "content") {
@@ -155,7 +159,7 @@ class ProjectRepository(
             val target = File(workspace(projectId).sourcesDir.apply { mkdirs() }, "$id.$extension")
             try {
                 write(target)
-                val info = MediaProbe.probe(target)
+                val info = intake.accept(target)
                 MediaSource(
                     id = id, kind = info.kind, fileName = target.name, displayName = name, mimeType = info.mimeType,
                     width = info.width, height = info.height, durationUs = info.durationUs, hasAudio = info.hasAudio,
@@ -221,6 +225,12 @@ class ProjectRepository(
             }
             val names = project.sources.map { "sources/${it.fileName}" } + project.maskFiles.map { "masks/$it" }
             if (names.any { !File(temporary, it).isFile }) throw IOException("Al proyecto le faltan archivos")
+            for (name in project.sources.filter { it.kind == SourceKind.IMAGE }.map { it.fileName }.distinct()) {
+                ensureActive()
+                intake.rebuild(File(temporary, "sources/$name"))
+            }
+            // The app makes it again when the project is edited.
+            File(temporary, "thumb.webp").let { if (it.exists()) try { intake.rebuild(it) } catch (_: IOException) { it.delete() } }
             root.mkdirs()
             if (!temporary.renameTo(folder(id))) throw IOException("No se pudo guardar el proyecto")
             val now = System.currentTimeMillis()

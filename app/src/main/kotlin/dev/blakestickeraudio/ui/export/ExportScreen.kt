@@ -88,6 +88,7 @@ import dev.blakestickeraudio.graph
 import dev.blakestickeraudio.model.ExportSettings
 import dev.blakestickeraudio.model.ExportTarget
 import dev.blakestickeraudio.model.ProjectMode
+import dev.blakestickeraudio.model.SteadyProgress
 import dev.blakestickeraudio.model.StickerProject
 import dev.blakestickeraudio.model.Timeline
 import dev.blakestickeraudio.model.VideoQuality
@@ -127,7 +128,7 @@ private val ExportTarget.limits get() = when (this) {
     ExportTarget.STATIC_STICKER -> listOf("512 × 512", "Hasta 100 KB")
     ExportTarget.ANIMATED_STICKER -> listOf("512 × 512", "Hasta 500 KB", "Hasta 10 s", "Sonido: 256 KB, 10 s")
     ExportTarget.VIDEO -> listOf("H.264 y AAC", "Hasta 60 s", "Sin transparencia")
-    ExportTarget.PROJECT -> listOf("Originales intactos", "Con sus sonidos")
+    ExportTarget.PROJECT -> listOf("Se puede seguir editando", "Con sus sonidos")
 }
 
 @Composable
@@ -155,7 +156,17 @@ fun ExportScreen(id: String, onBack: () -> Unit, onOpenPack: (String) -> Unit, o
                 is ExportResult.OfProject -> ProjectResult(model, result, onMessage)
             }
         }
-        if (model.working) ProgressOverlay(if (model.result == null) "Creando el archivo" else "Guardando", model.progress, Modifier.fillMaxSize(), if (model.result == null) model::cancel else null)
+        if (model.working) {
+            if (model.result == null) {
+                val fitting = model.attempt > 0 && model.progress < 0
+                ProgressOverlay(
+                    if (fitting) "Ajustando el tamaño" else "Creando el archivo", model.progress, Modifier.fillMaxSize(), model::cancel,
+                    detail = if (!fitting) null else if (model.attempt == 1) "Buscando la mejor calidad que admite WhatsApp" else "Intento ${model.attempt}: todavía pesa más de lo que admite WhatsApp",
+                )
+            } else {
+                ProgressOverlay("Guardando", SteadyProgress.UNKNOWN, Modifier.fillMaxSize())
+            }
+        }
     }
 }
 
@@ -441,7 +452,7 @@ private fun ProjectResult(model: ExportViewModel, result: ExportResult.OfProject
             Icon(Icons.Rounded.FolderZip, null, Modifier.size(64.dp), tint = Studio.VioletBright)
             Text(result.file.name, style = MaterialTheme.typography.titleMedium)
             Text(fileSize(result.file.length()), color = Studio.TextSoft)
-            Hint("Contiene los archivos originales y todas tus ediciones.", Modifier.widthIn(max = 300.dp))
+            Hint("Contiene tus fotos, videos y sonidos, y todas tus ediciones.", Modifier.widthIn(max = 300.dp))
         }
         Box(Modifier.fillMaxWidth().background(Studio.Surface).navigationBarsPadding().padding(Studio.Edge)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -9,6 +9,7 @@ import dev.blakestickeraudio.model.AudioClip
 import dev.blakestickeraudio.model.ImageLayer
 import dev.blakestickeraudio.model.MediaSource
 import dev.blakestickeraudio.model.SourceKind
+import dev.blakestickeraudio.model.SteadyProgress
 import dev.blakestickeraudio.model.StickerFont
 import dev.blakestickeraudio.model.StickerProject
 import dev.blakestickeraudio.model.VisualClip
@@ -21,7 +22,7 @@ import kotlin.math.max
  * Files of one project. [projectDir] holds what must never be lost: the originals and the masks. [workDir] holds what
  * can be prepared again at any time: preview frames and decoded sound.
  */
-class ProjectWorkspace(val projectDir: File, val workDir: File) {
+class ProjectWorkspace(val projectDir: File, val workDir: File, private val reader: SafeReader) {
     val sourcesDir = File(projectDir, "sources")
     val masksDir = File(projectDir, "masks")
 
@@ -46,20 +47,15 @@ class ProjectWorkspace(val projectDir: File, val workDir: File) {
         }.distinctBy { (source, clip) -> framesFile(source, clip) }
         val sounds = project.audio.mapNotNull { project.source(it.sourceId) }.distinct().filter { !pcmFile(it.id).exists() }
         val steps = clips.size + sounds.size
+        val progress = SteadyProgress(onProgress)
         var done = 0
         for ((source, clip) in clips) {
-            val from = done.toFloat() / steps
             workDir.room()
-            FramePreparer.prepare(sourceFile(source), source.kind, clip.windowInUs, clip.windowOutUs, framesFile(source, clip)) {
-                onProgress(if (it < 0) -1f else from + it / steps)
-            }
-            done++
+            FramePreparer.prepare(reader, sourceFile(source), source.kind, clip.windowInUs, clip.windowOutUs, framesFile(source, clip), progress.stage(++done / steps.toFloat()))
         }
         for (source in sounds) {
-            val from = done.toFloat() / steps
             workDir.room()
-            AudioDecoder.decode(sourceFile(source), pcmFile(source.id)) { onProgress(from + it / steps) }
-            done++
+            AudioDecoder.decode(sourceFile(source), pcmFile(source.id), onProgress = progress.stage(++done / steps.toFloat()))
         }
     }
 
@@ -176,7 +172,7 @@ class ProjectAssets(
     private fun still(source: MediaSource, mask: String?, side: Int): Bitmap? {
         val key = StillKey(source.fileName, mask)
         val levels = stills[key] ?: runCatching {
-            val image = StillImages.load(workspace.sourceFile(source), if (exporting) 2560 else 1440)
+            val image = StillImages.load(workspace.sourceFile(source), if (exporting) StillImages.MAX_SIDE else 1440)
             Levels(if (mask == null) image else Masks.apply(image, Masks.load(workspace.maskFile(mask))))
         }.getOrNull()?.also { stills.put(key, it) }
         return levels?.atLeast(side)

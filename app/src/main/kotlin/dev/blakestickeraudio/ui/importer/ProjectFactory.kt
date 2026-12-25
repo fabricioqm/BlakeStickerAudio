@@ -67,13 +67,14 @@ class ProjectFactory(private val projects: ProjectRepository, private val settin
         // Several images at once are the frames of an animation; a single one is a scene.
         val stillUs = if (picks.size > 1) SLIDE_US else StickerProject.DEFAULT_STILL_US
         picks.forEachIndexed { index, pick ->
+            // How long a single file takes cannot be known.
+            if (picks.size > 1) onProgress(index / picks.size.toFloat())
             val source = try {
                 projects.addSource(project.id, Uri.parse(pick.uri))
             } catch (e: Exception) {
                 failures += e.readable("No se pudo abrir un archivo")
                 return@forEachIndexed
             }
-            onProgress((index + 1f) / picks.size)
             project = project.copy(sources = project.sources + source)
             when {
                 source.kind == SourceKind.AUDIO -> {

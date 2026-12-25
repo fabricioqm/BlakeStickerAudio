@@ -144,7 +144,7 @@ class FrameStore private constructor(
         private const val ENTRY = 20
 
         /** Larger than any frame the app writes: the largest are those of animations, kept at their size. */
-        private const val MAX_SIDE = 16_384
+        internal const val MAX_SIDE = 16_384
         private const val MAX_FRAME_BYTES = 64 * 1024 * 1024
         private const val MAX_PIXELS = GifDecoder.MAX_PIXELS
 

@@ -1,7 +1,6 @@
 package dev.blakestickeraudio.media
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -18,6 +17,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 
 /**
  * Prepares the frames of a video or animation for editing.
@@ -30,11 +30,11 @@ object FramePreparer {
     private const val SHORT_CLIP_US = 15_000_000L
 
     suspend fun prepare(
-        source: File, kind: SourceKind, fromUs: Long, toUs: Long, target: File, onProgress: (Float) -> Unit,
+        reader: SafeReader, source: File, kind: SourceKind, fromUs: Long, toUs: Long, target: File, onProgress: (Float) -> Unit,
     ) = coroutineScope {
         when (kind) {
             SourceKind.VIDEO -> video(this, source, fromUs, toUs, target, onProgress)
-            SourceKind.ANIMATION -> animation(this, source, target, onProgress)
+            SourceKind.ANIMATION -> animation(this, reader, source, target, onProgress)
             else -> error("Nothing to prepare")
         }
     }
@@ -59,9 +59,9 @@ object FramePreparer {
         }
     }
 
-    private fun animation(scope: CoroutineScope, source: File, target: File, onProgress: (Float) -> Unit) {
+    private suspend fun animation(scope: CoroutineScope, reader: SafeReader, source: File, target: File, onProgress: (Float) -> Unit) {
         val data = MediaProbe.readAnimation(source)
-        if (Webp.isWebp(data)) webp(scope, data, target, onProgress) else gif(scope, data, target, onProgress)
+        if (Webp.isWebp(data)) reader.open { webp(scope, it, data, target, onProgress) } else gif(scope, data, target, onProgress)
     }
 
     private fun gif(scope: CoroutineScope, data: ByteArray, target: File, onProgress: (Float) -> Unit) {
@@ -75,12 +75,13 @@ object FramePreparer {
         FrameStore.Writer(target, width, height).use { writer ->
             val queue = Queue(scope, writer)
             var timeUs = 0L
+            var done = 0
             decoder.decode { pixels, ms ->
                 scope.ensureActive()
                 val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
                 queue.add(timeUs) { compress(bitmap, Bitmap.CompressFormat.PNG, 100) }
                 timeUs += ms * 1000L
-                onProgress(-1f)
+                onProgress(++done / frames.toFloat())
                 true
             }
             queue.drain()
@@ -88,7 +89,7 @@ object FramePreparer {
         }
     }
 
-    private fun webp(scope: CoroutineScope, data: ByteArray, target: File, onProgress: (Float) -> Unit) {
+    private suspend fun webp(scope: CoroutineScope, reader: SafeReader.Session, data: ByteArray, target: File, onProgress: (Float) -> Unit) {
         val info = Webp.parse(data) ?: throw UnsupportedMediaException("El archivo WebP está dañado")
         MediaProbe.checkAnimation(info.width, info.height, info.frames.size)
         val canvasBitmap = Bitmap.createBitmap(info.width, info.height, Bitmap.Config.ARGB_8888)
@@ -103,7 +104,7 @@ object FramePreparer {
                 val left = frame.x.toFloat()
                 val top = frame.y.toFloat()
                 if (!frame.blend) canvas.drawRect(left, top, left + frame.width, top + frame.height, clear)
-                picture(still)?.let { canvas.drawBitmap(it, left, top, null) }
+                reader.picture(ByteBuffer.wrap(still), FrameStore.MAX_SIDE)?.let { canvas.drawBitmap(it, left, top, null) }
                 val copy = canvasBitmap.copy(Bitmap.Config.ARGB_8888, false)
                 queue.add(timeUs) { compress(copy, Bitmap.CompressFormat.PNG, 100) }
                 if (frame.disposeToBackground) canvas.drawRect(left, top, left + frame.width, top + frame.height, clear)
@@ -113,14 +114,6 @@ object FramePreparer {
             queue.drain()
             writer.finish(timeUs)
         }
-    }
-
-    /** The picture inside a frame says its own size, which may not be the one the animation declares. */
-    private fun picture(still: ByteArray): Bitmap? {
-        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(still, 0, still.size, size)
-        if (size.outWidth <= 0 || size.outHeight <= 0 || size.outWidth.toLong() * size.outHeight > GifDecoder.MAX_PIXELS) return null
-        return BitmapFactory.decodeByteArray(still, 0, still.size)
     }
 
     internal fun compress(bitmap: Bitmap, format: Bitmap.CompressFormat, quality: Int): ByteArray =

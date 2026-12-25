@@ -106,6 +106,37 @@ class TimelineTest {
     }
 }
 
+class SteadyProgressTest {
+    @Test fun `stages go on from the previous one and never go back`() {
+        val seen = ArrayList<Float>()
+        val progress = SteadyProgress { seen += it }
+        val first = progress.stage(0.5f)
+        first(0.5f)
+        first(1f)
+        first(0.2f)
+        val second = progress.stage(1f)
+        second(0f)
+        second(SteadyProgress.UNKNOWN)
+        second(0.5f)
+        second(7f)
+        assertEquals(listOf(0.25f, 0.5f, 0.5f, 0.5f, -1f, 0.75f, 1f), seen)
+    }
+
+    @Test fun `a lower frame rate reuses the frames already drawn`() {
+        assertEquals(listOf(0, 2, 4, 6), Timeline.framesAt(8, 30, 15))
+        assertEquals(listOf(0, 3, 5, 8), Timeline.framesAt(10, 30, 12))
+        assertEquals(listOf(0), Timeline.framesAt(1, 30, 6))
+        for (rate in listOf(15, 12, 10, 8, 6)) {
+            val times = Timeline.frameTimes(10_000_000, 24)
+            val kept = Timeline.framesAt(times.size, 24, rate)
+            assertEquals(rate * 10, kept.size)
+            assertEquals(kept.distinct().sorted(), kept)
+            // Never further from its instant than half a frame.
+            kept.forEachIndexed { index, frame -> assertTrue(kotlin.math.abs(times[frame] - index * 1_000_000L / rate) <= 1_000_000L / 24 / 2 + 1) }
+        }
+    }
+}
+
 class WhatsAppRulesTest {
     @Test fun `packs are split by type and size`() {
         val parts = WhatsAppRules.split((1..36).toList()) { it > 32 }

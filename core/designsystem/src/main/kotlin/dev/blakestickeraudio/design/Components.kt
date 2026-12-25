@@ -378,7 +378,7 @@ fun ConfirmDialog(title: String, text: String, confirm: String, onDismiss: () ->
 
 /** Blocks the screen during a job. [progress] below zero means it is not known. */
 @Composable
-fun ProgressOverlay(title: String, progress: Float, modifier: Modifier = Modifier, onCancel: (() -> Unit)? = null) {
+fun ProgressOverlay(title: String, progress: Float, modifier: Modifier = Modifier, onCancel: (() -> Unit)? = null, detail: String? = null) {
     Box(
         modifier.background(Studio.Background.copy(alpha = 0.86f)).clickable(remember { MutableInteractionSource() }, null) {},
         contentAlignment = Alignment.Center,
@@ -394,6 +394,7 @@ fun ProgressOverlay(title: String, progress: Float, modifier: Modifier = Modifie
                 } else {
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Studio.VioletBright, trackColor = Studio.SurfaceHighest)
                 }
+                if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = Studio.TextSoft)
                 if (onCancel != null) TextButton(onCancel, Modifier.align(Alignment.End)) { Text("Cancelar", color = Studio.TextSoft) }
             }
         }

@@ -1,6 +1,7 @@
 package dev.blakestickeraudio.ui
 
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
@@ -23,6 +24,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.blakestickeraudio.Graph
+import dev.blakestickeraudio.MainActivity
 import dev.blakestickeraudio.graph
 import java.io.File
 import java.io.IOException
@@ -110,7 +112,10 @@ object Sharing {
         val uri = uri(context, file)
         val intent = Intent(Intent.ACTION_SEND).setType(mimeType).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         intent.clipData = ClipData.newRawUri(null, uri)
-        context.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val chooser = Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // This app also receives files, but not its own.
+        chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java)))
+        context.startActivity(chooser)
     }
 }
 

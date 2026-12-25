@@ -29,12 +29,23 @@ object MediaProbe {
     /** Animations are read whole into memory; anything larger is not a sticker source. */
     private const val MAX_ANIMATION_BYTES = 80L * 1024 * 1024
 
+    /** Frames and pixels of a whole animation. They let through ten minutes of any normal GIF. */
+    private const val MAX_FRAMES = 10_000
+    private const val MAX_TOTAL_PIXELS = 8_000_000_000L
+
+    /** A few kilobytes can declare thousands of enormous frames, which would keep the phone busy for hours. */
+    internal fun checkAnimation(width: Int, height: Int, frames: Int) {
+        val pixels = width.toLong() * height
+        if (pixels > GifDecoder.MAX_PIXELS || frames > MAX_FRAMES || pixels * frames > MAX_TOTAL_PIXELS) throw UnsupportedMediaException("La animación es demasiado grande")
+    }
+
     fun probe(file: File): MediaInfo {
         val head = file.inputStream().use { input -> ByteArray(64).let { it.copyOf(input.read(it).coerceAtLeast(0)) } }
         if (head.size < 12) throw UnsupportedMediaException("El archivo está vacío o dañado")
         if (String(head, 0, 3, Charsets.US_ASCII) == "GIF") return probeGif(file)
         if (Webp.isWebp(head)) {
             val info = Webp.parse(readAnimation(file)) ?: throw UnsupportedMediaException("El archivo WebP está dañado")
+            if (info.isAnimated) checkAnimation(info.width, info.height, info.frames.size)
             return MediaInfo(
                 kind = if (info.isAnimated && info.frames.size > 1) SourceKind.ANIMATION else SourceKind.IMAGE,
                 mimeType = "image/webp",
@@ -51,11 +62,12 @@ object MediaProbe {
         val decoder = GifDecoder(readAnimation(file))
         var frames = 0
         var duration = 0L
-        decoder.decode { _, ms ->
+        decoder.measure { ms ->
             frames++
             duration += ms * 1000L
-            true
+            frames <= MAX_FRAMES
         }
+        checkAnimation(decoder.width, decoder.height, frames)
         if (frames == 0) throw UnsupportedMediaException("El GIF está dañado")
         val kind = if (frames > 1) SourceKind.ANIMATION else SourceKind.IMAGE
         return MediaInfo(kind, "image/gif", decoder.width, decoder.height, if (frames > 1) duration else 0)

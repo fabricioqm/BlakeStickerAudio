@@ -68,6 +68,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.blakestickeraudio.Incoming
 import dev.blakestickeraudio.data.AppSettings
+import dev.blakestickeraudio.design.ConfirmDialog
 import dev.blakestickeraudio.design.ProgressOverlay
 import dev.blakestickeraudio.design.Studio
 import dev.blakestickeraudio.graph
@@ -112,6 +113,7 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
     val tab = Tab.entries.firstOrNull { it.route == route }
     var shared by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var opening by remember { mutableStateOf(false) }
+    var received by remember { mutableStateOf<Uri?>(null) }
 
     val message: (String) -> Unit = { text ->
         scope.launch {
@@ -147,7 +149,7 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
                     shared = item.uris
                     navigation.toTab(Tab.IMPORT)
                 }
-                is Incoming.Document -> importDocument(item.uri)
+                is Incoming.Document -> received = item.uri
                 null -> return@collect
             }
             incoming.value = null
@@ -232,6 +234,17 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
             Snackbar(it, shape = MaterialTheme.shapes.medium, containerColor = Studio.SurfaceHighest, contentColor = Studio.Text)
         }
         if (opening) ProgressOverlay("Importando", -1f, Modifier.fillMaxSize())
+        received?.let { uri ->
+            ConfirmDialog(
+                "¿Importar este archivo?", "Otra app lo ha abierto con BlakeStickerAudio. Se guardará como un paquete de stickers o un proyecto tuyo.", "Importar",
+                onDismiss = { received = null },
+                onConfirm = {
+                    received = null
+                    importDocument(uri)
+                },
+                danger = false,
+            )
+        }
     }
 }
 

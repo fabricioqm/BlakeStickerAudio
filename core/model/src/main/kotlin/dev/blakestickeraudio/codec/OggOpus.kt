@@ -51,7 +51,7 @@ object OggOpus {
             if (!matches(bytes, i, "OggS")) continue
             var granule = 0L
             for (b in 7 downTo 0) granule = (granule shl 8) or (bytes[i + 6 + b].toLong() and 0xFF)
-            return if (granule <= preSkip) -1 else ((granule - preSkip) * 1000 / SAMPLE_RATE).toInt()
+            return if (granule <= preSkip || granule > MAX_SAMPLES) -1 else ((granule - preSkip) * 1000 / SAMPLE_RATE).toInt()
         }
         return -1
     }
@@ -87,6 +87,9 @@ object OggOpus {
     }
 
     private const val DEFAULT_PRE_SKIP = 312
+
+    /** A day. A file that declares more is lying. */
+    private const val MAX_SAMPLES = 86_400L * SAMPLE_RATE
     private const val FLAG_FIRST = 2
     private const val FLAG_LAST = 4
 

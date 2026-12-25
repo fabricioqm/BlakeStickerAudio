@@ -84,31 +84,45 @@ teléfono con Android 11 o superior. Las versiones nuevas se instalan encima y c
 Hace falta Android Studio con el SDK 37 y Java 17 o superior.
 
 ```sh
-./gradlew :app:assembleRelease             # app/build/outputs/apk/release/BlakeStickerAudio-<versión>.apk
+./gradlew :app:assembleRelease             # app/build/outputs/apk/release/BlakeStickerAudio-<versión>-prueba.apk
 ./gradlew :app:assembleDebug               # versión de desarrollo; se instala junto a la otra
-./gradlew :app:assembleRelease -Pemulator  # versión final que también arranca en un emulador x86_64
+./gradlew :app:assembleRelease -Pemulator  # versión optimizada que también arranca en un emulador x86_64
 ```
 
-La APK se firma con la clave de depuración del equipo que compila (`~/.android/debug.keystore`). Android no permite
-actualizar una app firmada con otra clave, así que las versiones publicadas deben compilarse siempre con la misma: guarda
-una copia de ese archivo.
+Estas APK se firman con la clave de depuración del equipo que compila, y sirven para probar. No se pueden instalar encima
+de las publicadas, que tienen su propia clave.
 
 ### Publicar una actualización
 
 1. Sube el número en [version.properties](version.properties), por ejemplo de `0.1.0` a `0.1.1`.
-2. Compila con `./gradlew :app:assembleRelease`. La APK sale con esa versión en el nombre.
+2. Ejecuta `.\firmar.cmd` en Windows. Compila, pide la contraseña y deja la APK firmada en `dist`, con esa versión en el
+   nombre.
 3. Publica la APK en Releases, con una etiqueta igual a la versión: `v0.1.1`.
+
+La clave (`blakestickeraudio.jks`) y su historial (`blakestickeraudio.lineage`) están en la carpeta
+`BlakeStickerAudio-clave`, junto a la del proyecto y fuera de él: nunca se suben. **Sin la clave o sin su contraseña no se
+puede publicar ninguna actualización más**, así que guarda una copia en otro sitio. El historial permite actualizar desde
+la 0.1.0 y la 0.2.0, que se firmaron con otra clave.
 
 Android solo acepta la actualización si la versión no es menor que la instalada y está firmada con la misma clave. Si
 cambia la base de datos (`AppDatabase`), hay que subir su versión y añadir una migración para no perder datos.
 
+## Seguridad
+
+- La app no pide permiso de Internet, y la compilación falla si alguna librería lo añade.
+- Los paquetes solo se entregan a WhatsApp y a WhatsApp Business: se comprueba qué app los pide.
+- Los paquetes y proyectos que llegan de fuera se tratan como desconocidos. Se revisan nombres, tamaños y valores antes de
+  guardarlos, y se descartan enteros si algo no encaja. Los que abre otra app piden confirmación.
+- La versión de Gradle se descarga comprobando su huella (`distributionSha256Sum`). Al cambiar de versión hay que cambiar
+  las dos.
+
 ## Pruebas
 
 ```sh
-./gradlew :core:model:test                       # rangos, línea de tiempo, límites, WebP, GIF y Ogg Opus
+./gradlew :core:model:test                       # rangos, línea de tiempo, límites, formatos y proyectos de fuera
 ./gradlew :core:media:connectedDebugAndroidTest  # motor: decodificar, componer y exportar (necesita emulador)
-./gradlew :core:media:testDebugUnitTest           # controles del recorte de fondos
-./gradlew :app:connectedDebugAndroidTest         # rangos, guardado, paquetes y lo que lee WhatsApp (necesita emulador)
+./gradlew :core:media:testDebugUnitTest           # controles del recorte de fondos y archivos dañados
+./gradlew :app:connectedDebugAndroidTest         # rangos, guardado, archivos maliciosos y lo que lee WhatsApp (necesita emulador)
 ```
 
 Las pruebas de `:app` leen los paquetes como lo haría WhatsApp y aplican las reglas de su validador público. No

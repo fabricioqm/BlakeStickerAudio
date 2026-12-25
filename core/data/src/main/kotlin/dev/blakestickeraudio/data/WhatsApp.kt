@@ -51,6 +51,8 @@ class WhatsApp(private val context: Context) {
     companion object {
         private val APPS = listOf("com.whatsapp" to "WhatsApp", "com.whatsapp.w4b" to "WhatsApp Business")
 
+        fun isWhatsApp(packageName: String?): Boolean = APPS.any { (id, _) -> id == packageName }
+
         fun partName(pack: Pack, parts: List<WhatsAppRules.PackPart<*>>, part: WhatsAppRules.PackPart<*>): String {
             val suffix = buildList {
                 if (parts.any { it.animated != part.animated } && part.animated) add("animados")

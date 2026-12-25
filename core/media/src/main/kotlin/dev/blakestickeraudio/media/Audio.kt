@@ -77,7 +77,7 @@ object AudioDecoder {
                 val index = codec.dequeueInputBuffer(2_000)
                 if (index >= 0) {
                     val size = extractor.readSampleData(codec.getInputBuffer(index)!!, 0)
-                    if (size < 0 || extractor.sampleTime > MAX_US) {
+                    if (size < 0 || extractor.sampleTime > MAX_US || converter.framesWritten > Pcm.framesFor(MAX_US)) {
                         codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         inputDone = true
                     } else {
@@ -130,8 +130,10 @@ object AudioDecoder {
         private var primed = false
 
         fun setFormat(rate: Int, channels: Int, encoding: Int) {
+            // With an absurd rate, each sample of the file would become thousands.
+            if (rate !in 4_000..768_000 || channels !in 1..32) throw IOException("Este sonido no se puede abrir en este teléfono")
             this.rate = rate
-            this.channels = channels.coerceAtLeast(1)
+            this.channels = channels
             this.encoding = encoding
         }
 

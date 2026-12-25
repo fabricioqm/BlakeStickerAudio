@@ -62,7 +62,8 @@ abstract class VerifyOfflineTask : DefaultTask() {
 
 androidComponents {
     onVariants { variant ->
-        val suffix = (if (variant.buildType == "release") "" else "-${variant.name}") + (if (forEmulator) "-emulador" else "")
+        // The one to publish has no suffix: firmar.cmd makes it from this one, with a key that is not in the project.
+        val suffix = (if (variant.buildType == "release") "-prueba" else "-${variant.name}") + (if (forEmulator) "-emulador" else "")
         variant.outputs.forEach { it.outputFileName.set("BlakeStickerAudio-$appVersion$suffix.apk") }
 
         val cap = variant.name.replaceFirstChar { it.uppercase() }
@@ -101,7 +102,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the local debug key so the APK can be installed directly.
+            // Signed with the local debug key so that anyone can build and install it. See firmar.cmd for the one to publish.
             signingConfig = signingConfigs.getByName("debug")
             ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             if (forEmulator) ndk { abiFilters += "x86_64" }
@@ -151,6 +152,9 @@ dependencies {
     implementation(libs.coil.gif)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui.compose)
+    constraints {
+        implementation(libs.guava) { because("Media3 asks for a version with a known vulnerability (CVE-2026-102554)") }
+    }
 
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)

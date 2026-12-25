@@ -6,7 +6,9 @@ import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Binder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import dev.blakestickeraudio.data.PackWithStickers
 import dev.blakestickeraudio.data.Sticker
 import dev.blakestickeraudio.data.WhatsApp
@@ -22,6 +24,9 @@ import java.io.FileNotFoundException
  * https://github.com/WhatsApp/stickers/tree/main/Android
  *
  * Only packs WhatsApp would accept are offered, since a single invalid one could make it reject the others.
+ *
+ * The permission of the manifest is the one WhatsApp requires, but it does not protect anything by itself: any app can
+ * declare it and give it to itself. That is why who asks is also checked here.
  */
 class StickerProvider : ContentProvider() {
     private class Offer(val identifier: String, val name: String, val pack: PackWithStickers, val part: WhatsAppRules.PackPart<Sticker>)
@@ -29,6 +34,12 @@ class StickerProvider : ContentProvider() {
     override fun onCreate() = true
 
     private val authority get() = "${context!!.packageName}.stickers"
+
+    /** Stickers hold the user's photos and voice: only WhatsApp, or the app itself, can read them. */
+    private fun checkCaller() {
+        // Android has already verified that this name belongs to whoever is calling.
+        if (Binder.getCallingUid() != Process.myUid() && !WhatsApp.isWhatsApp(callingPackage)) throw SecurityException("Only WhatsApp can read the stickers")
+    }
 
     private fun offer(identifier: String): Offer? = runBlocking {
         // Identifier = pack id + "-" + part key.
@@ -42,6 +53,7 @@ class StickerProvider : ContentProvider() {
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): Cursor {
+        checkCaller()
         val path = uri.pathSegments
         val cursor = when {
             path == listOf("metadata") -> packs(runBlocking { context!!.graph.library.packs.first() }.flatMap(::offers))
@@ -87,6 +99,9 @@ class StickerProvider : ContentProvider() {
         sticker.soundBytes <= WhatsAppRules.SOUND_MAX_BYTES && sticker.soundMs in 1..WhatsAppRules.SOUND_MAX_MS
 
     override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor {
+        checkCaller()
+        // Android asks for the permission to read only when a file is opened to be read.
+        if (mode != "r") throw FileNotFoundException("Stickers are read-only")
         val path = uri.pathSegments
         if (path.size != 3 || path[0] != "stickers_asset") throw FileNotFoundException("$uri")
         val offer = offer(path[1]) ?: throw FileNotFoundException("$uri")

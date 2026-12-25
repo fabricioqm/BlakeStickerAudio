@@ -65,11 +65,13 @@ object FramePreparer {
     }
 
     private fun gif(scope: CoroutineScope, data: ByteArray, target: File, onProgress: (Float) -> Unit) {
-        // The size is needed before writing: stop the first pass at once.
+        // The size is needed before writing.
         val decoder = GifDecoder(data)
-        decoder.decode { _, _ -> false }
+        var frames = 0
+        decoder.measure { ++frames > 0 }
         val width = decoder.width
         val height = decoder.height
+        MediaProbe.checkAnimation(width, height, frames)
         FrameStore.Writer(target, width, height).use { writer ->
             val queue = Queue(scope, writer)
             var timeUs = 0L
@@ -88,6 +90,7 @@ object FramePreparer {
 
     private fun webp(scope: CoroutineScope, data: ByteArray, target: File, onProgress: (Float) -> Unit) {
         val info = Webp.parse(data) ?: throw UnsupportedMediaException("El archivo WebP está dañado")
+        MediaProbe.checkAnimation(info.width, info.height, info.frames.size)
         val canvasBitmap = Bitmap.createBitmap(info.width, info.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(canvasBitmap)
         val clear = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
@@ -100,7 +103,7 @@ object FramePreparer {
                 val left = frame.x.toFloat()
                 val top = frame.y.toFloat()
                 if (!frame.blend) canvas.drawRect(left, top, left + frame.width, top + frame.height, clear)
-                BitmapFactory.decodeByteArray(still, 0, still.size)?.let { canvas.drawBitmap(it, left, top, null) }
+                picture(still)?.let { canvas.drawBitmap(it, left, top, null) }
                 val copy = canvasBitmap.copy(Bitmap.Config.ARGB_8888, false)
                 queue.add(timeUs) { compress(copy, Bitmap.CompressFormat.PNG, 100) }
                 if (frame.disposeToBackground) canvas.drawRect(left, top, left + frame.width, top + frame.height, clear)
@@ -110,6 +113,14 @@ object FramePreparer {
             queue.drain()
             writer.finish(timeUs)
         }
+    }
+
+    /** The picture inside a frame says its own size, which may not be the one the animation declares. */
+    private fun picture(still: ByteArray): Bitmap? {
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(still, 0, still.size, size)
+        if (size.outWidth <= 0 || size.outHeight <= 0 || size.outWidth.toLong() * size.outHeight > GifDecoder.MAX_PIXELS) return null
+        return BitmapFactory.decodeByteArray(still, 0, still.size)
     }
 
     internal fun compress(bitmap: Bitmap, format: Bitmap.CompressFormat, quality: Int): ByteArray =

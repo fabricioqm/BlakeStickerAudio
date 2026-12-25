@@ -2,6 +2,7 @@ package dev.blakestickeraudio.media
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import dev.blakestickeraudio.codec.GifDecoder
 import dev.blakestickeraudio.model.TimeRange
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
@@ -11,6 +12,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.util.zip.DataFormatException
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 
@@ -56,15 +58,20 @@ class FrameStore private constructor(
     /** Reads a frame written with [Writer.addMask]: one opacity byte per pixel. */
     fun mask(index: Int): ByteArray {
         val inflater = Inflater()
-        inflater.setInput(bytes(index))
         val out = ByteArray(width * height)
-        var filled = 0
-        while (filled < out.size) {
-            val n = inflater.inflate(out, filled, out.size - filled)
-            if (n <= 0) break
-            filled += n
+        try {
+            inflater.setInput(bytes(index))
+            var filled = 0
+            while (filled < out.size) {
+                val n = inflater.inflate(out, filled, out.size - filled)
+                if (n <= 0) break
+                filled += n
+            }
+        } catch (_: DataFormatException) {
+            // Damaged: what could be read stays, and the rest is transparent.
+        } finally {
+            inflater.end()
         }
-        inflater.end()
         return out
     }
 
@@ -136,7 +143,15 @@ class FrameStore private constructor(
         private const val FOOTER = 32
         private const val ENTRY = 20
 
-        /** Opens a store, or returns null if it does not exist or is damaged, in which case it must be prepared again. */
+        /** Larger than any frame the app writes: the largest are those of animations, kept at their size. */
+        private const val MAX_SIDE = 16_384
+        private const val MAX_FRAME_BYTES = 64 * 1024 * 1024
+        private const val MAX_PIXELS = GifDecoder.MAX_PIXELS
+
+        /**
+         * Opens a store, or returns null if it does not exist or is damaged, in which case it must be prepared again. The
+         * masks of a project can come from another phone, so nothing the file says about itself is taken for granted.
+         */
         fun open(file: File): FrameStore? {
             if (!file.exists() || file.length() < FOOTER) return null
             return runCatching {
@@ -147,7 +162,8 @@ class FrameStore private constructor(
                     val count = input.readInt()
                     val width = input.readInt()
                     val height = input.readInt()
-                    check(input.readInt() == MAGIC && count > 0 && indexAt + count.toLong() * ENTRY + FOOTER == file.length())
+                    check(input.readInt() == MAGIC && count > 0 && indexAt >= 0 && indexAt + count.toLong() * ENTRY + FOOTER == file.length())
+                    check(width in 1..MAX_SIDE && height in 1..MAX_SIDE && width.toLong() * height <= MAX_PIXELS)
                     val index = ByteArray(count * ENTRY)
                     input.seek(indexAt)
                     input.readFully(index)
@@ -159,6 +175,7 @@ class FrameStore private constructor(
                         times[i] = buffer.long
                         offsets[i] = buffer.long
                         sizes[i] = buffer.int
+                        check(sizes[i] in 0..MAX_FRAME_BYTES && offsets[i] in 0..indexAt - sizes[i])
                     }
                     FrameStore(RandomAccessFile(file, "r").channel, width, height, endUs, times, offsets, sizes)
                 }

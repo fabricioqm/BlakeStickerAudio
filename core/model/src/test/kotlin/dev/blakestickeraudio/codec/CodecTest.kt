@@ -64,6 +64,11 @@ class WebpTest {
         val still = assertNotNull(Webp.parse(Webp.toStillImage(second)))
         assertEquals(100 to 60, still.width to still.height)
     }
+
+    @Test fun `durations that do not fit in a number do not become negative`() {
+        val frame = Webp.Frame(0, 0, 16, 16, 0xFFFFFF, false, false, Webp.frameData(lossless(16, 16, 4)))
+        assertEquals(Int.MAX_VALUE, assertNotNull(Webp.parse(Webp.writeAnimation(16, 16, List(200) { frame }))).durationMs)
+    }
 }
 
 class OggOpusTest {
@@ -95,6 +100,15 @@ class OggOpusTest {
         assertEquals(file.size, p)
         assertEquals(480_312, lastGranule)
         assertTrue(pages > 5)
+    }
+
+    @Test fun `impossible durations are not believed`() {
+        val file = OggOpus.write(List(10) { byteArrayOf((31 shl 3).toByte()) + ByteArray(40) }, 1, 312, 9_000)
+        val last = (file.size - 27 downTo 0).first { String(file, it, 4) == "OggS" }
+        for (granule in listOf(Long.MAX_VALUE, -5L, 1L shl 40)) {
+            for (i in 0..7) file[last + 6 + i] = (granule ushr (8 * i)).toByte()
+            assertEquals(-1, OggOpus.durationMs(file), "position $granule")
+        }
     }
 
     @Test fun `the checksum matches the Ogg polynomial`() {
@@ -156,6 +170,41 @@ class GifDecoderTest {
         var frames = 0
         GifDecoder(bytes.copyOf(bytes.size / 2)).decode { _, _ -> frames++; true }
         assertTrue(frames in 1..2)
+    }
+
+    /** A few bytes per frame, each as large as the whole canvas. */
+    private fun bomb(width: Int, height: Int, frames: Int): ByteArray {
+        val size = byteArrayOf(width.toByte(), (width shr 8).toByte(), height.toByte(), (height shr 8).toByte())
+        val frame = byteArrayOf(0x2C, 0, 0, 0, 0) + size + byteArrayOf(0, 2, 2, 0x4C, 0x01, 0)
+        val palette = byteArrayOf(0, 0, 0, -1, -1, -1)
+        return "GIF89a".toByteArray() + size + byteArrayOf(0x80.toByte(), 0, 0) + palette + List(frames) { frame }.reduce(ByteArray::plus) + 0x3B
+    }
+
+    @Test fun `a file is measured without drawing its frames`() {
+        val bytes = gif(List(4) { noise(it + 1) }, delay = 7, disposal = "none")
+        val drawn = ArrayList<Int>()
+        val measured = ArrayList<Int>()
+        GifDecoder(bytes).decode { _, ms -> drawn.add(ms) }
+        GifDecoder(bytes).run {
+            measure { measured.add(it) }
+            assertEquals(97 to 61, width to height)
+            // It can still be drawn afterwards.
+            var frames = 0
+            decode { pixels, _ -> pixels.any { it != 0 }.also { frames++ } }
+            assertEquals(4, frames)
+        }
+        assertEquals(drawn, measured)
+
+        // Drawing these would take minutes.
+        val start = System.nanoTime()
+        var frames = 0
+        GifDecoder(bomb(3840, 2160, 3_000)).measure { ++frames > 0 }
+        assertEquals(3_000, frames)
+        assertTrue(System.nanoTime() - start < 2_000_000_000)
+    }
+
+    @Test fun `enormous canvases are rejected before taking memory`() {
+        assertTrue(runCatching { GifDecoder(bomb(65_535, 65_535, 1)).decode { _, _ -> true } }.isFailure)
     }
 }
 

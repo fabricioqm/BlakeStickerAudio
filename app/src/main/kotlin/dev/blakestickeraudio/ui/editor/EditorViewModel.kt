@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.blakestickeraudio.Graph
 import dev.blakestickeraudio.codec.Pcm
+import dev.blakestickeraudio.data.ProjectRepository
 import dev.blakestickeraudio.data.newId
 import dev.blakestickeraudio.media.BackgroundRemover
 import dev.blakestickeraudio.media.Cutout
@@ -818,7 +819,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
 
     fun startRecording() {
         pause()
-        val file = File(context.cacheDir, "recording-${newId()}.m4a")
+        val file = File(context.cacheDir, "${ProjectRepository.RECORDING}${newId()}.m4a")
         val new = if (android.os.Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
         try {
             new.setAudioSource(MediaRecorder.AudioSource.MIC)

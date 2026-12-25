@@ -25,14 +25,17 @@ class ProjectWorkspace(val projectDir: File, val workDir: File) {
     val sourcesDir = File(projectDir, "sources")
     val masksDir = File(projectDir, "masks")
 
-    fun sourceFile(source: MediaSource) = File(sourcesDir, source.fileName)
-    fun maskFile(name: String) = File(masksDir, name)
-    fun pcmFile(sourceId: String) = File(workDir, "$sourceId.pcm")
+    fun sourceFile(source: MediaSource) = File(sourcesDir, safe(source.fileName))
+    fun maskFile(name: String) = File(masksDir, safe(name))
+    fun pcmFile(sourceId: String) = File(workDir, safe("$sourceId.pcm"))
 
     fun framesFile(source: MediaSource, clip: VisualClip) = File(
         workDir,
-        if (source.kind == SourceKind.VIDEO) "${source.id}_${clip.windowInUs}_${clip.windowOutUs}.bsf" else "${source.id}.bsf",
+        safe(if (source.kind == SourceKind.VIDEO) "${source.id}_${clip.windowInUs}_${clip.windowOutUs}.bsf" else "${source.id}.bsf"),
     )
+
+    /** The names come from the project, which may come from someone else: none can lead to another folder. */
+    private fun safe(name: String): String = name.also { require('/' !in it && it != "." && it != "..") { "El proyecto está dañado" } }
 
     /** Prepares whatever is missing to open the project. Safe to call at any time: it does nothing when all is ready. */
     suspend fun prepare(project: StickerProject, onProgress: (Float) -> Unit = {}) {
@@ -46,6 +49,7 @@ class ProjectWorkspace(val projectDir: File, val workDir: File) {
         var done = 0
         for ((source, clip) in clips) {
             val from = done.toFloat() / steps
+            workDir.room()
             FramePreparer.prepare(sourceFile(source), source.kind, clip.windowInUs, clip.windowOutUs, framesFile(source, clip)) {
                 onProgress(if (it < 0) -1f else from + it / steps)
             }
@@ -53,6 +57,7 @@ class ProjectWorkspace(val projectDir: File, val workDir: File) {
         }
         for (source in sounds) {
             val from = done.toFloat() / steps
+            workDir.room()
             AudioDecoder.decode(sourceFile(source), pcmFile(source.id)) { onProgress(from + it / steps) }
             done++
         }

@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import dev.blakestickeraudio.media.MediaProbe
 import dev.blakestickeraudio.media.ProjectWorkspace
+import dev.blakestickeraudio.media.room
 import dev.blakestickeraudio.model.AudioClip
 import dev.blakestickeraudio.model.ExportSettings
 import dev.blakestickeraudio.model.ImageLayer
@@ -15,9 +16,13 @@ import dev.blakestickeraudio.model.OutlineSpec
 import dev.blakestickeraudio.model.EditorState
 import dev.blakestickeraudio.model.ProjectJson
 import dev.blakestickeraudio.model.ProjectMode
+import dev.blakestickeraudio.model.SafeFileName
 import dev.blakestickeraudio.model.StickerProject
 import dev.blakestickeraudio.model.Timeline
+import dev.blakestickeraudio.model.checked
+import dev.blakestickeraudio.model.printable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,7 +34,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 fun newId(): String = UUID.randomUUID().toString().replace("-", "").take(16)
@@ -84,8 +88,7 @@ class ProjectRepository(
         val sources = project.sources.filter { it.id in used }
         val names = sources.map { it.fileName }.toSet()
         workspace.sourcesDir.listFiles()?.filter { it.name !in names }?.forEach { it.delete() }
-        val masks = project.clips.flatMap { listOfNotNull(it.maskFile, it.frameMasksFile) } +
-            project.layers.filterIsInstance<ImageLayer>().mapNotNull { it.maskFile }
+        val masks = project.maskFiles
         workspace.masksDir.listFiles()?.filter { it.name !in masks }?.forEach { it.delete() }
         project.copy(sources = sources)
     }
@@ -93,6 +96,9 @@ class ProjectRepository(
     private fun usedSources(project: StickerProject): Set<String> =
         project.clips.map { it.sourceId }.toSet() + project.audio.map(AudioClip::sourceId) +
             project.layers.filterIsInstance<ImageLayer>().map { it.sourceId }
+
+    private val StickerProject.maskFiles: List<String>
+        get() = clips.flatMap { listOfNotNull(it.maskFile, it.frameMasksFile) } + layers.mapNotNull { (it as? ImageLayer)?.maskFile }
 
     suspend fun save(project: StickerProject) = withContext(Dispatchers.IO) {
         writing.withLock {
@@ -128,17 +134,18 @@ class ProjectRepository(
         if (uri.scheme == "content") {
             runCatching {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) name = it.getString(0) ?: name
+                    if (it.moveToFirst()) name = it.getString(0)?.printable()?.take(200)?.ifBlank { null } ?: name
                 }
             }
         } else {
             name = uri.lastPathSegment ?: name
         }
-        val extension = name.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+        val extension = name.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..5 && it.all { c -> c in 'a'..'z' || c in '0'..'9' } }
             ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(context.contentResolver.getType(uri)) ?: "bin"
         addSource(projectId, name, extension) { target ->
             val input = context.contentResolver.openInputStream(uri) ?: throw IOException("No se pudo abrir $name")
-            input.use { from -> FileOutputStream(target).use { from.copyTo(it, 1 shl 17) } }
+            // The app that shares it could go on sending data forever.
+            input.use { from -> FileOutputStream(target).use { from.copyLimited(it, root.room(MAX_SOURCE)) { ensureActive() } } }
         }
     }
 
@@ -154,7 +161,7 @@ class ProjectRepository(
                     width = info.width, height = info.height, durationUs = info.durationUs, hasAudio = info.hasAudio,
                     sizeBytes = target.length(),
                 )
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 target.delete()
                 throw e
             }
@@ -194,32 +201,36 @@ class ProjectRepository(
         }
     }
 
+    /** Opens a project that anyone may have made. It only gets a place among the user's once all of it has been checked. */
     suspend fun importFrom(input: InputStream): String = withContext(Dispatchers.IO) {
         val id = newId()
-        val folder = folder(id).apply { mkdirs() }
+        val temporary = File(context.cacheDir, "$IMPORT$id")
         try {
-            ZipInputStream(input.buffered()).use { zip ->
-                var total = 0L
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    // Only the expected names are accepted: a manipulated file cannot write anywhere else.
-                    if (!ENTRY.matches(entry.name)) continue
-                    val target = File(folder, entry.name).apply { parentFile?.mkdirs() }
-                    FileOutputStream(target).use { total += zip.copyLimited(it, MAX_IMPORT - total) }
-                }
+            input.unpack(temporary.room(MAX_IMPORT), MAX_ENTRIES, { ensureActive() }) { name ->
+                // Only the expected names are accepted: a manipulated file cannot write anywhere else.
+                if (ENTRY.matches(name)) Unpacked(File(temporary, name), if (name == FILE) MAX_JSON else MAX_IMPORT) else null
             }
-            val file = File(folder, FILE)
+            val file = File(temporary, FILE)
             if (!file.exists()) throw IOException("El archivo no contiene un proyecto")
-            val project = runCatching { ProjectJson.decodeFromString(StickerProject.serializer(), file.readText()) }
+            val read = runCatching { ProjectJson.decodeFromString(StickerProject.serializer(), file.readText()) }
                 .getOrElse { throw IOException("El proyecto está dañado o es de una versión más nueva") }
-            val names = project.sources.map { "sources/${it.fileName}" } +
-                project.clips.flatMap { listOfNotNull(it.maskFile, it.frameMasksFile) }.map { "masks/$it" }
-            if (names.any { !ENTRY.matches(it) || !File(folder, it).exists() }) throw IOException("Al proyecto le faltan archivos")
-            save(project.copy(id = id, stickerId = null, packId = null, updatedAt = System.currentTimeMillis()))
+            val project = try {
+                read.checked()
+            } catch (e: IllegalArgumentException) {
+                throw IOException(e.message)
+            }
+            val names = project.sources.map { "sources/${it.fileName}" } + project.maskFiles.map { "masks/$it" }
+            if (names.any { !File(temporary, it).isFile }) throw IOException("Al proyecto le faltan archivos")
+            root.mkdirs()
+            if (!temporary.renameTo(folder(id))) throw IOException("No se pudo guardar el proyecto")
+            val now = System.currentTimeMillis()
+            save(project.copy(id = id, stickerId = null, packId = null, createdAt = project.createdAt.coerceIn(0, now), updatedAt = now))
             id
-        } catch (e: Exception) {
-            folder.deleteRecursively()
+        } catch (e: Throwable) {
+            folder(id).deleteRecursively()
             throw e
+        } finally {
+            temporary.deleteRecursively()
         }
     }
 
@@ -229,12 +240,27 @@ class ProjectRepository(
     /** Everything in the cache can be prepared again from the originals. */
     suspend fun clearCache() = withContext(Dispatchers.IO) { context.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
 
+    /** Deletes what was being recorded, imported or exported when Android closed the app. What is recent may be in use. */
+    suspend fun deleteLeftovers() = withContext(Dispatchers.IO) {
+        val limit = System.currentTimeMillis() - 24 * 3_600_000L
+        val exports = File(context.cacheDir, "export").listFiles().orEmpty()
+        val others = context.cacheDir.listFiles().orEmpty().filter { it.name.startsWith(RECORDING) || it.name.startsWith(IMPORT) }
+        for (file in others + exports) if (file.lastModified() < limit) file.deleteRecursively()
+    }
+
     companion object {
         const val EXTENSION = "bsaproj"
-        private const val FILE = "project.json"
+
+        /** Start of the names of the temporary files in the cache. */
+        const val RECORDING = "recording-"
+        internal const val IMPORT = "import-"
+        internal const val FILE = "project.json"
         private const val TYPE = "BlakeStickerAudio project 1"
+        private const val MAX_SOURCE = 2L * 1024 * 1024 * 1024
         private const val MAX_IMPORT = 2L * 1024 * 1024 * 1024
-        private val ENTRY = Regex("""project\.json|thumb\.webp|(sources|masks)/[A-Za-z0-9_-]+\.[A-Za-z0-9]+""")
+        private const val MAX_JSON = 16L * 1024 * 1024
+        private const val MAX_ENTRIES = 5_000
+        private val ENTRY = Regex("""project\.json|thumb\.webp|(sources|masks)/${SafeFileName.pattern}""")
     }
 }
 
@@ -244,17 +270,4 @@ internal fun ZipOutputStream.write(name: String, input: InputStream) {
     putNextEntry(ZipEntry(name))
     input.use { it.copyTo(this, 1 shl 16) }
     closeEntry()
-}
-
-/** Protects against files that expand to fill the phone. */
-internal fun InputStream.copyLimited(output: OutputStream, limit: Long): Long {
-    val buffer = ByteArray(1 shl 16)
-    var total = 0L
-    while (true) {
-        val n = read(buffer)
-        if (n < 0) return total
-        total += n
-        if (total > limit) throw IOException("El archivo es demasiado grande")
-        output.write(buffer, 0, n)
-    }
 }

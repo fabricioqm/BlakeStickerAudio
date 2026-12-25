@@ -5,10 +5,16 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import dev.blakestickeraudio.codec.OggOpus
 import dev.blakestickeraudio.codec.Webp
+import dev.blakestickeraudio.media.MediaProbe
 import dev.blakestickeraudio.media.ProjectExporter
+import dev.blakestickeraudio.media.room
 import dev.blakestickeraudio.model.AutomaticName
+import dev.blakestickeraudio.model.SourceKind
 import dev.blakestickeraudio.model.WhatsAppRules
+import dev.blakestickeraudio.model.printable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
@@ -20,7 +26,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 data class PackWithStickers(val pack: Pack, val stickers: List<Sticker>) {
@@ -163,7 +168,7 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao) 
 
     suspend fun removeFromPack(packId: String, stickerIds: List<String>) = dao.removeFromPack(packId, stickerIds, System.currentTimeMillis())
 
-    private fun clean(text: String) = text.trim().replace(Regex("\\s+"), " ").take(WhatsAppRules.MAX_NAME)
+    private fun clean(text: String) = text.replace(Regex("\\s+"), " ").printable().trim().take(WhatsAppRules.MAX_NAME)
 
     /** The pack's icon for WhatsApp, made from its cover. */
     fun trayIcon(pack: PackWithStickers): ByteArray? {
@@ -211,18 +216,14 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao) 
 
     /** Imports a pack made with this app or a `.wastickers` file from another one. Returns the new pack's id. */
     suspend fun importPack(input: InputStream, defaultPublisher: String): String = withContext(Dispatchers.IO) {
-        val temporary = File(context.cacheDir, "import-${newId()}").apply { mkdirs() }
+        val temporary = File(context.cacheDir, "${ProjectRepository.IMPORT}${newId()}")
+        val ids = ArrayList<String>()
         try {
-            var total = 0L
-            ZipInputStream(input.buffered()).use { zip ->
-                var count = 0
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    // Names are never used as paths, only their last part and only if it is a plain one.
-                    val name = entry.name.substringAfterLast('/')
-                    if (entry.isDirectory || !SAFE_NAME.matches(name) || ++count > 500) continue
-                    File(temporary, name).outputStream().use { total += zip.copyLimited(it, MAX_IMPORT - total) }
-                }
+            input.unpack(temporary.room(MAX_IMPORT), MAX_ENTRIES, { ensureActive() }) { path ->
+                // Names are never used as paths, only their last part and only if it is a plain one.
+                val name = path.substringAfterLast('/')
+                val limit = MAX_BYTES[name.substringAfterLast('.').lowercase()]
+                if (limit != null && SAFE_NAME.matches(name)) Unpacked(File(temporary, name), limit) else null
             }
             fun text(name: String) = File(temporary, name).takeIf { it.exists() && it.length() < 10_000 }?.readText()?.trim()
             val manifest = File(temporary, "manifest.json").takeIf { it.exists() }
@@ -233,18 +234,31 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao) 
                     stickers = temporary.listFiles().orEmpty().filter { it.extension.lowercase() == "webp" }.sortedBy { it.name }
                         .mapIndexed { index, file -> PackManifest.Entry("Sticker ${index + 1}", file.name) },
                 )
-            fun file(name: String?): File? = name?.takeIf { SAFE_NAME.matches(it) }?.let { File(temporary, it) }?.takeIf { it.exists() }
-            val ids = manifest.stickers.mapNotNull { entry ->
-                val webp = file(entry.image)?.readBytes()?.takeIf { isUsable(it) } ?: return@mapNotNull null
-                val sound = file(entry.sound)?.readBytes()?.takeIf { OggOpus.durationMs(it) > 0 && it.size <= WhatsAppRules.SOUND_MAX_BYTES }
-                val sticker = save(NewSticker(entry.name.take(WhatsAppRules.MAX_NAME), webp, sound, entry.emojis.take(40)))
-                file(entry.video)?.let { attachVideo(sticker.id, it) }
-                sticker.id
+            // Each file is used once: a list that repeats one thousands of times would fill the phone with copies.
+            val used = HashSet<String>()
+            fun file(name: String?): File? = name?.takeIf { SAFE_NAME.matches(it) && used.add(it) }?.let { File(temporary, it) }?.takeIf { it.isFile }
+            val positions = HashMap<Int, String>()
+            manifest.stickers.take(MAX_STICKERS).forEachIndexed { index, entry ->
+                ensureActive()
+                val webp = file(entry.image)?.readBytes()?.takeIf { isUsable(it) } ?: return@forEachIndexed
+                val sound = file(entry.sound)?.takeIf { it.length() <= WhatsAppRules.SOUND_MAX_BYTES }?.readBytes()?.takeIf { OggOpus.durationMs(it) > 0 }
+                val sticker = save(NewSticker(clean(entry.name).ifEmpty { "Sticker ${index + 1}" }, webp, sound, clean(entry.emojis).take(40)))
+                ids += sticker.id
+                positions[index] = sticker.id
+                file(entry.video)?.let { video ->
+                    temporary.room()
+                    if (isVideo(video)) attachVideo(sticker.id, video)
+                    video.delete()
+                }
             }
             if (ids.isEmpty()) throw IOException("El archivo no contiene stickers")
             val packId = createPack(manifest.name.ifBlank { "Paquete importado" }, manifest.publisher.ifBlank { defaultPublisher }, ids)
-            updatePack(packId) { it.copy(coverId = ids.getOrNull(manifest.cover) ?: ids.first()) }
+            updatePack(packId) { it.copy(coverId = positions[manifest.cover] ?: ids.first()) }
             packId
+        } catch (e: Throwable) {
+            // Stickers of a pack that could not be opened whole would be left loose in the library.
+            withContext(NonCancellable) { delete(ids) }
+            throw e
         } finally {
             temporary.deleteRecursively()
         }
@@ -252,18 +266,28 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao) 
 
     private fun isUsable(webp: ByteArray): Boolean {
         val info = Webp.parse(webp) ?: return false
+        // A sticker measures 512: much larger ones only serve to exhaust the memory of whoever opens them.
+        if (info.width !in 1..MAX_SIDE || info.height !in 1..MAX_SIDE) return false
         if (info.isAnimated) {
             return runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(webp))) }.isSuccess
         }
         return BitmapFactory.decodeByteArray(webp, 0, webp.size) != null
     }
 
+    private fun isVideo(file: File) = runCatching { MediaProbe.probe(file).kind == SourceKind.VIDEO }.getOrDefault(false)
+
     suspend fun storageBytes(): Long = withContext(Dispatchers.IO) { root.sizeOnDisk() }
 
     companion object {
         const val PACK_EXTENSION = "bsapack"
-        private const val MAX_IMPORT = 500L * 1024 * 1024
-        private val SAFE_NAME = Regex("""[A-Za-z0-9 _()-][A-Za-z0-9 ._()-]*\.(json|txt|png|webp|opus|mp4)""")
+        internal const val MAX_IMPORT = 500L * 1024 * 1024
+        private const val MAX_ENTRIES = 5_000
+        private const val MAX_STICKERS = 1_000
+        private const val MAX_SIDE = 1024
+
+        /** The only files a pack needs, and how large each can be. */
+        private val MAX_BYTES = mapOf("json" to 2L, "txt" to 1L, "webp" to 10L, "opus" to 4L, "mp4" to 200L).mapValues { (_, megabytes) -> megabytes * 1024 * 1024 }
+        private val SAFE_NAME = Regex("""[A-Za-z0-9 _()-][A-Za-z0-9 ._()-]*\.(json|txt|webp|opus|mp4)""")
         private val json = Json { ignoreUnknownKeys = true }
     }
 }

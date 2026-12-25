@@ -1,5 +1,6 @@
 package dev.blakestickeraudio
 
+import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -28,6 +29,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(transparent, transparent)
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) receive(intent)
+        // Navigation looks for addresses of screens in the intent, and any app can send one.
+        setIntent(Intent(Intent.ACTION_MAIN))
         setContent { BlakeStickerTheme { AppNavigation(incoming) } }
     }
 
@@ -37,12 +40,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receive(intent: Intent) {
-        incoming.value = when (intent.action) {
-            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { Incoming.Media(listOf(it)) }
-            Intent.ACTION_SEND_MULTIPLE ->
-                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.takeIf { it.isNotEmpty() }?.let { Incoming.Media(it.take(30)) }
-            Intent.ACTION_VIEW -> intent.data?.let { Incoming.Document(it) }
-            else -> null
-        } ?: return
+        // Reading what another app put in the intent can fail: it may not even be what it says.
+        val uris = runCatching {
+            when (intent.action) {
+                Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+                Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+                else -> emptyList()
+            }
+        }.getOrDefault(emptyList()).filter(::isForeign)
+        if (uris.isEmpty()) return
+        incoming.value = if (intent.action == Intent.ACTION_VIEW) Incoming.Document(uris.first()) else Incoming.Media(uris.take(30))
+    }
+
+    /**
+     * Whether it is a file of another app. The files of this one are opened with its own permissions, so a path or an
+     * address of its providers would let any app use the user's private files.
+     */
+    private fun isForeign(uri: Uri): Boolean {
+        val authority = uri.authority?.substringAfterLast('@') ?: return false
+        return uri.scheme == ContentResolver.SCHEME_CONTENT && !authority.startsWith("$packageName.")
     }
 }

@@ -31,7 +31,7 @@ object Webp {
         val isAnimated: Boolean,
         val frames: List<Frame>,
     ) {
-        val durationMs: Int get() = frames.sumOf { it.durationMs }
+        val durationMs: Int get() = frames.sumOf { it.durationMs.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     private class Chunk(val type: String, val start: Int, val size: Int)

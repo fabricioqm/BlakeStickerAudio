@@ -13,6 +13,24 @@ class GifDecoder(private val data: ByteArray) {
 
     private var pos = 0
 
+    /** Whether the pixels are read, or only the structure. */
+    private var drawing = true
+
+    /**
+     * Goes through the file without drawing it, which is quick whatever its size: a small file can hold thousands of
+     * enormous frames.
+     *
+     * @param onFrame receives the duration of each frame. Return false to stop
+     */
+    fun measure(onFrame: (durationMs: Int) -> Boolean) {
+        drawing = false
+        try {
+            decode { _, ms -> onFrame(ms) }
+        } finally {
+            drawing = true
+        }
+    }
+
     /**
      * Calls [onFrame] with the ARGB pixels and duration of each frame. The array is reused: copy it to keep it.
      * A truncated file delivers the frames that could be read. Return false from [onFrame] to stop.
@@ -27,7 +45,7 @@ class GifDecoder(private val data: ByteArray) {
         pos += 2 // Background color and aspect ratio: browsers ignore both.
         val globalTable = if (packed and 0x80 != 0) colorTable(2 shl (packed and 7)) else null
 
-        val canvas = IntArray(width * height)
+        val canvas = IntArray(if (drawing) width * height else 0)
         var saved: IntArray? = null
         var delayMs = DEFAULT_DELAY_MS
         var transparent = -1
@@ -58,8 +76,8 @@ class GifDecoder(private val data: ByteArray) {
                         val fh = u16()
                         val flags = u8()
                         val table = if (flags and 0x80 != 0) colorTable(2 shl (flags and 7)) else globalTable
-                        if (disposal == 3) saved = canvas.copyOf()
-                        if (table != null && fw > 0 && fh > 0 && fw.toLong() * fh <= MAX_PIXELS) {
+                        if (disposal == 3 && drawing) saved = canvas.copyOf()
+                        if (drawing && table != null && fw > 0 && fh > 0 && fw.toLong() * fh <= MAX_PIXELS) {
                             val indices = lzw(fw * fh)
                             draw(canvas, indices, fx, fy, fw, fh, flags and 0x40 != 0, table, transparent)
                         } else {
@@ -67,7 +85,7 @@ class GifDecoder(private val data: ByteArray) {
                             skipBlocks()
                         }
                         if (!onFrame(canvas, delayMs)) return
-                        when (disposal) {
+                        if (drawing) when (disposal) {
                             2 -> clear(canvas, fx, fy, fw, fh)
                             3 -> saved?.copyInto(canvas)
                         }
@@ -208,10 +226,12 @@ class GifDecoder(private val data: ByteArray) {
     private fun u8(): Int = data[pos++].toInt() and 0xFF
     private fun u16(): Int = u8() or (u8() shl 8)
 
-    private companion object {
-        const val DEFAULT_DELAY_MS = 100
-        const val MAX_PIXELS = 4096L * 4096
-        val INTERLACE_START = intArrayOf(0, 4, 2, 1)
-        val INTERLACE_STEP = intArrayOf(8, 8, 4, 2)
+    companion object {
+        private const val DEFAULT_DELAY_MS = 100
+
+        /** Largest frame: each one takes 4 bytes per pixel, several times over. */
+        const val MAX_PIXELS = 3840L * 2160
+        private val INTERLACE_START = intArrayOf(0, 4, 2, 1)
+        private val INTERLACE_STEP = intArrayOf(8, 8, 4, 2)
     }
 }

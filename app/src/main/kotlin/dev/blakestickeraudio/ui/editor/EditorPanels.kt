@@ -94,6 +94,7 @@ import dev.blakestickeraudio.model.withMotion
 import dev.blakestickeraudio.model.withOpacity
 import dev.blakestickeraudio.model.withOutline
 import dev.blakestickeraudio.ui.Spanish
+import dev.blakestickeraudio.ui.frameRates
 import dev.blakestickeraudio.ui.preciseTime
 import kotlinx.coroutines.delay
 import kotlin.math.max
@@ -352,7 +353,7 @@ private fun CanvasSettings(model: EditorViewModel, project: StickerProject) {
 @Composable
 private fun AnimationSettings(model: EditorViewModel, project: StickerProject) {
     Text("Fotogramas por segundo", style = MaterialTheme.typography.titleSmall, color = Studio.TextSoft)
-    ChoiceRow(listOf(8, 10, 12, 15, 20, 24, 30), project.fps, { "$it" }, { fps -> model.edit { it.copy(fps = fps) } })
+    ChoiceRow(frameRates(project.fps), project.fps, { "$it" }, { fps -> model.edit { it.copy(fps = fps) } })
     Text("Bucle", style = MaterialTheme.typography.titleSmall, color = Studio.TextSoft)
     ChoiceRow(LoopMode.entries, project.loop, { if (it == LoopMode.FORWARD) "Normal" else "Ida y vuelta" }, { loop -> model.edit { it.copy(loop = loop) } })
     SwitchRow(

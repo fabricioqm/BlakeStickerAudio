@@ -158,7 +158,14 @@ object Timeline {
     fun framesAt(count: Int, fps: Int, rate: Int): List<Int> =
         List(max(1, Math.round(count * rate / fps.toDouble()).toInt())) { Math.round(it * fps / rate.toDouble()).toInt().coerceAtMost(count - 1) }.distinct()
 
-    fun quantize(timeUs: Long, fps: Int): Long = (timeUs * fps / 1_000_000L) * 1_000_000L / fps
+    /**
+     * Of the frames of an animation, shown at [timesUs], which ones to keep for a lower [rate]: one of every two, of every
+     * three… Any other choice would leave some of them longer than others.
+     */
+    fun everyFew(timesUs: LongArray, durationUs: Long, rate: Int): List<Int> {
+        val every = kotlin.math.ceil(timesUs.size * 1_000_000.0 / durationUs / rate - 0.05).toInt().coerceAtLeast(1)
+        return timesUs.indices.filter { it % every == 0 }
+    }
 }
 
 /** Offset applied to a layer by its [Motion]. Distances are in canvas units and angles in degrees. */

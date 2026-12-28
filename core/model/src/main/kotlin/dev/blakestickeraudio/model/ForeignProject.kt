@@ -34,7 +34,7 @@ fun StickerProject.checked(): StickerProject {
             displayName = it.displayName.printable().take(200), mimeType = it.mimeType.take(100),
             // Only a picture has no duration.
             durationUs = it.durationUs.coerceIn(if (it.kind == SourceKind.IMAGE) 0 else 1, MAX_SOURCE_US),
-            width = it.width.coerceIn(0, 100_000), height = it.height.coerceIn(0, 100_000),
+            width = it.width.coerceIn(0, 100_000), height = it.height.coerceIn(0, 100_000), frames = it.frames.coerceIn(0, 100_000),
         )
     }
     return copy(

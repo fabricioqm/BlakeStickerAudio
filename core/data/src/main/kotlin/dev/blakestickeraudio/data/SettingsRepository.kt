@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.blakestickeraudio.model.PreviewBackground
@@ -30,6 +31,8 @@ data class AppSettings(
     val normalizeSound: Boolean = true,
     val videoSize: Int = 720,
     val galleryColumns: Int = 4,
+    /** When the user last kept a safety copy, or 0 if never. */
+    val lastBackup: Long = 0,
 )
 
 private val Context.store: DataStore<Preferences> by preferencesDataStore(
@@ -55,6 +58,7 @@ class SettingsRepository(private val context: Context) {
             preferences[NORMALIZE] = new.normalizeSound
             preferences[VIDEO_SIZE] = new.videoSize
             preferences[COLUMNS] = new.galleryColumns
+            preferences[BACKUP] = new.lastBackup
         }
     }
 
@@ -72,6 +76,7 @@ class SettingsRepository(private val context: Context) {
             normalizeSound = p[NORMALIZE] ?: default.normalizeSound,
             videoSize = p[VIDEO_SIZE] ?: default.videoSize,
             galleryColumns = p[COLUMNS] ?: default.galleryColumns,
+            lastBackup = p[BACKUP] ?: default.lastBackup,
         )
     }
 
@@ -87,5 +92,6 @@ class SettingsRepository(private val context: Context) {
         val NORMALIZE = booleanPreferencesKey("normalize_sound")
         val VIDEO_SIZE = intPreferencesKey("video_size")
         val COLUMNS = intPreferencesKey("gallery_columns")
+        val BACKUP = longPreferencesKey("last_backup")
     }
 }

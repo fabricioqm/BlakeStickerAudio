@@ -1,6 +1,8 @@
 package dev.blakestickeraudio.ui.settings
 
 import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
@@ -36,8 +40,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.blakestickeraudio.BuildConfig
 import dev.blakestickeraudio.data.AppSettings
+import dev.blakestickeraudio.data.Backup
 import dev.blakestickeraudio.design.ActionRow
 import dev.blakestickeraudio.design.ChoiceRow
+import dev.blakestickeraudio.design.Hint
 import dev.blakestickeraudio.design.Panel
 import dev.blakestickeraudio.design.SectionTitle
 import dev.blakestickeraudio.design.Sheet
@@ -49,8 +55,11 @@ import dev.blakestickeraudio.design.ValueSlider
 import dev.blakestickeraudio.graph
 import dev.blakestickeraudio.model.PreviewBackground
 import dev.blakestickeraudio.model.WhatsAppRules
+import dev.blakestickeraudio.ui.SaveCopy
 import dev.blakestickeraudio.ui.fileSize
+import dev.blakestickeraudio.ui.friendlyDate
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 val PreviewBackground.label: String
     get() = when (this) {
@@ -61,7 +70,7 @@ val PreviewBackground.label: String
     }
 
 @Composable
-fun SettingsScreen(onMessage: (String) -> Unit) {
+fun SettingsScreen(onMessage: (String) -> Unit, onSaveCopy: (Uri) -> Unit, onRecover: () -> Unit) {
     val context = LocalContext.current
     val graph = context.graph
     val scope = rememberCoroutineScope()
@@ -78,6 +87,7 @@ fun SettingsScreen(onMessage: (String) -> Unit) {
         stickerBytes = graph.library.storageBytes()
         cacheBytes = graph.projects.cacheBytes()
     }
+    val place = rememberLauncherForActivityResult(SaveCopy()) { uri -> uri?.let(onSaveCopy) }
     fun change(edit: (AppSettings) -> AppSettings) { scope.launch { graph.settings.update(edit) } }
 
     Column(Modifier.fillMaxSize()) {
@@ -134,6 +144,17 @@ fun SettingsScreen(onMessage: (String) -> Unit) {
                         onMessage("Archivos temporales eliminados")
                     }
                 }, detail = "${fileSize(cacheBytes)}. Se vuelven a crear al abrir un proyecto.")
+            }
+
+            SectionTitle("Copia de seguridad")
+            Group {
+                ActionRow(Icons.Rounded.Save, "Guardar una copia de todo", {
+                    scope.launch {
+                        if (graph.backup.isEmpty()) onMessage("Todavía no hay nada que guardar") else place.launch("BlakeStickerAudio ${LocalDate.now()}.${Backup.EXTENSION}")
+                    }
+                }, detail = "Última copia: ${if (settings.lastBackup > 0) friendlyDate(settings.lastBackup).replaceFirstChar { it.lowercase() } else "ninguna"}. Stickers, paquetes y proyectos en un archivo.")
+                ActionRow(Icons.Rounded.SettingsBackupRestore, "Recuperar mis stickers", onRecover, detail = "Desde una copia o desde WhatsApp")
+                Hint("Al desinstalar la app, Android borra lo que hay dentro. Guarda la copia fuera: en Descargas, en Drive o en tu computadora. Para actualizar no hace falta desinstalar.")
             }
 
             SectionTitle("Límites de WhatsApp")

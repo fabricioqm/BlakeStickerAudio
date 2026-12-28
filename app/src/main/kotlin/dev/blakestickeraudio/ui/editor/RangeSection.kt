@@ -164,7 +164,8 @@ private fun ClipRange(model: EditorViewModel, clip: VisualClip, source: MediaSou
     val pictures = rememberPictures(model, clip, source, bar)
     Times(bar, source.durationUs, clip.inUs, clip.outUs, Timeline.lengthUs(clip), Studio.VioletBright)
     RangeBar(
-        bar, source.durationUs, clip.inUs, clip.outUs, { model.sourceTimeOf(clip.id) }, Studio.VioletBright, "Parte del video que se usa, arrastra los extremos",
+        bar, source.durationUs, clip.inUs, clip.outUs, { model.sourceTimeOf(clip.id) }, Studio.VioletBright,
+        "Parte ${if (source.kind == SourceKind.ANIMATION) "de la animación" else "del video"} que se usa, arrastra los extremos",
         onMove = { target, timeUs -> if (target == RangeTarget.PLAYHEAD) model.seekInClip(clip.id, timeUs) else model.chooseRange(clip.id, target == RangeTarget.START, timeUs) },
         onDrop = { if (it == RangeTarget.PLAYHEAD) model.endGesture() else model.rangeChosen() },
     ) { window -> pictures.draw(this, window, source.durationUs) }

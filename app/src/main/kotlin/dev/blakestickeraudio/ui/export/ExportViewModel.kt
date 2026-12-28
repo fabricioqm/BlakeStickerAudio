@@ -155,9 +155,7 @@ class ExportViewModel(private val graph: Graph, private val context: Context, va
         val image = if (settings.target == ExportTarget.STATIC_STICKER) {
             exporter.staticSticker(project, settings, if (project.mode == ProjectMode.STATIC) 0 else project.editor.playheadUs.coerceIn(0, (Timeline.totalUs(project) - 1).coerceAtLeast(0)))
         } else {
-            // When nothing moves WhatsApp wants a normal image, whose size limit is also different.
-            (if (Timeline.isStill(project)) null else exporter.animatedSticker(project, settings, { attempt = it }, exporting).takeIf { it.animated })
-                ?: exporter.staticSticker(project, settings)
+            exporter.sticker(project, settings, { attempt = it }, exporting)
         }
         val sound = if (settings.includeSound) exporter.stickerSound(project, settings) else null
         val imageFile = File(folder, "$stamp.webp").apply { writeBytes(image.webp) }

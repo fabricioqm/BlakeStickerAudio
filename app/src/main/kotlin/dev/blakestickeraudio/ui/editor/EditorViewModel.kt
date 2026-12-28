@@ -21,6 +21,7 @@ import dev.blakestickeraudio.data.ProjectRepository
 import dev.blakestickeraudio.data.newId
 import dev.blakestickeraudio.media.BackgroundRemover
 import dev.blakestickeraudio.media.Cutout
+import dev.blakestickeraudio.media.FrameMasker
 import dev.blakestickeraudio.media.FrameStore
 import dev.blakestickeraudio.media.Mask
 import dev.blakestickeraudio.media.Masks
@@ -36,6 +37,7 @@ import dev.blakestickeraudio.model.CropSpec
 import dev.blakestickeraudio.model.CutoutOptions
 import dev.blakestickeraudio.model.EditorState
 import dev.blakestickeraudio.model.FadeSpec
+import dev.blakestickeraudio.model.FrameGrid
 import dev.blakestickeraudio.model.ImageLayer
 import dev.blakestickeraudio.model.Layer
 import dev.blakestickeraudio.model.MediaSource
@@ -207,7 +209,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
             busy = null
         }
         prepared++
-        withContext(renderThread) { assets.refresh() }
+        refreshAssets()
         withContext(Dispatchers.Default) {
             for (sound in p.audio) {
                 if (sound.sourceId in peaks) continue
@@ -563,8 +565,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
                     val now = if (sound != null) player.positionUs ?: total else from + (SystemClock.elapsedRealtimeNanos() - started) / 1000
                     if (now >= total) break
                     playheadUs = now
-                    val fps = project?.fps ?: 15
-                    val index = now * fps / 1_000_000
+                    val index = grid?.positionAt(now) ?: (now / 66_000)
                     if (index != lastFrame) {
                         lastFrame = index
                         requestFrame()
@@ -584,6 +585,16 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
 
     private fun requestFrame() { requests.trySend(Unit) }
 
+    /** When the sticker will draw each frame: the preview shows the same ones. */
+    @Volatile private var grid: FrameGrid? = null
+    private var gridProject: StickerProject? = null
+
+    private fun gridOf(p: StickerProject): FrameGrid =
+        grid?.takeIf { gridProject === p } ?: assets.frameGrid(p).also {
+            grid = it
+            gridProject = p
+        }
+
     private suspend fun renderLoop() {
         // Compose may still be drawing the previous picture, so they are used in turns.
         val pictures = arrayOfNulls<Bitmap>(3)
@@ -599,7 +610,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
                 ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { pictures[turn] = it }
             val started = SystemClock.elapsedRealtime()
             val time = if (p.mode == ProjectMode.STATIC) 0 else playheadUs.coerceAtMost((Timeline.totalUs(p) - 1).coerceAtLeast(0))
-            val at = if (choosing) time else Timeline.quantize(time, p.fps)
+            val at = if (choosing) time else gridOf(p).at(time)
             val shown = if (choosing) Timeline.locate(p, at)?.clip else null
             runCatching {
                 if (shown != null && p.source(shown.sourceId)?.let { it.kind == SourceKind.VIDEO && !isPrepared(it, shown) } == true) {
@@ -718,7 +729,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
 
     /** Removes the background of the frames of a video or animation that are used, as [options] say. */
     fun removeBackground(id: String, options: CutoutOptions) = work("Quitando el fondo") {
-        val masked = withMasks(id, options) ?: return@work
+        val masked = withMasks(id, options, complete = false) ?: return@work
         updateClip(id) { masked(it) }
         showMasks()
     }
@@ -730,12 +741,12 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         busy = Busy("Quitando el fondo", -1f) { workJob?.cancel() }
         try {
             val clip = project?.clips?.firstOrNull { it.id == id } ?: return
-            val masked = withMasks(id, clip.cutout) ?: return
+            val masked = withMasks(id, clip.cutout, complete = true) ?: return
             amend(id, masked)
             showMasks()
         } catch (e: CancellationException) {
             amend(id) { it.copy(frameMasksFile = null, masksInUs = null, masksOutUs = null) }
-            messages.tryEmit("Se detuvo: el video vuelve a tener su fondo")
+            messages.tryEmit("Se detuvo y se devolvió el fondo")
             throw e
         }
     }
@@ -747,12 +758,18 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
     }
 
     private suspend fun showMasks() {
-        withContext(renderThread) { assets.refresh() }
+        refreshAssets()
         requestFrame()
     }
 
-    /** Analyzes the frames of the part in use that were not analyzed yet with the same options. */
-    private suspend fun withMasks(id: String, options: CutoutOptions): ((VisualClip) -> VisualClip)? {
+    private suspend fun refreshAssets() = withContext(renderThread) {
+        assets.refresh()
+        // It depends on the frames of the animations, which may have just been prepared.
+        gridProject = null
+    }
+
+    /** Analyzes the frames of the part in use, or only what is missing to [complete] the masks that it already has. */
+    private suspend fun withMasks(id: String, options: CutoutOptions, complete: Boolean): ((VisualClip) -> VisualClip)? {
         val p = project ?: return null
         val clip = p.clips.firstOrNull { it.id == id } ?: return null
         val source = p.source(clip.sourceId) ?: return null
@@ -762,35 +779,14 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         val to = min(clip.windowOutUs, clip.outUs + MASK_MARGIN_US)
         withContext(mediaThread) {
             val frames = openFrames(clip, source) ?: error("El video no está preparado")
-            val known = clip.frameMasksFile?.takeIf { clip.cutout == options }?.let { FrameStore.open(workspace.maskFile(it)) }
+            val known = clip.frameMasksFile?.takeIf { complete }?.let { FrameStore.open(workspace.maskFile(it)) }
             frames.use {
                 known.use {
                     BackgroundRemover(context).use { remover ->
-                        val (width, height) = Masks.sizeFor(frames.width, frames.height, FRAME_MASK_SIDE)
-                        val old = known?.takeIf { it.width == width && it.height == height }
-                        val oldRange = old?.let { it.timesUs.first() until it.endUs } ?: LongRange.EMPTY
-                        FrameStore.Writer(workspace.maskFile(name).also { it.parentFile?.mkdirs() }, width, height).use { writer ->
-                            // The preview's frame rate is enough: consecutive frames are almost equal.
-                            val gap = 1_000_000L / max(15, p.fps) * 9 / 10
-                            var last = Long.MIN_VALUE / 2
-                            var reused = old == null
-                            fun reuse() {
-                                reused = true
-                                for (i in 0 until old!!.count) if (old.timesUs[i] in from..to) writer.addMask(old.timesUs[i], old.mask(i))
-                            }
-                            val indices = frames.indexAt(from)..frames.indexAt((to - 1).coerceAtLeast(from))
-                            for (index in indices) {
-                                val time = frames.timesUs[index]
-                                if (!reused && time >= oldRange.first) reuse()
-                                if (time - last < gap || time in oldRange) continue
-                                ensureActive()
-                                last = time
-                                val picture = frames.bitmap(index) ?: continue
-                                writer.addMask(time, remover.frameMask(picture, FRAME_MASK_SIDE, options).alpha)
-                                busy = Busy("Quitando el fondo", (index - indices.first + 1f) / (indices.last - indices.first + 1)) { workJob?.cancel() }
-                            }
-                            if (!reused) reuse()
-                            writer.finish(to)
+                        val step = (1_000_000 / max(15, p.fps) * min(1f, clip.speed)).toLong()
+                        val chosen = FrameMasker.framesToMask(frames, source.kind == SourceKind.ANIMATION, from until to, clip.inUs, step)
+                        FrameMasker(remover, FRAME_MASK_SIDE).write(frames, chosen, options, known, workspace.maskFile(name), to) { progress ->
+                            busy = Busy("Quitando el fondo", progress) { workJob?.cancel() }
                         }
                     }
                 }

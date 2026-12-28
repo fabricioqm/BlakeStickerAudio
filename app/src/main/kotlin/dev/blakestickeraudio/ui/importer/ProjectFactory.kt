@@ -20,10 +20,13 @@ import dev.blakestickeraudio.model.VisualClip
 import dev.blakestickeraudio.model.WhatsAppRules
 import dev.blakestickeraudio.model.partToPrepare
 import dev.blakestickeraudio.ui.readable
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.time.LocalDateTime
+import kotlin.math.max
 import kotlin.math.min
 
 /** A file chosen by the user. */
@@ -43,16 +46,27 @@ class Added(val project: StickerProject, val selectedId: String?, val failures: 
 /** Turns chosen files into clips, layers and sounds. */
 class ProjectFactory(private val projects: ProjectRepository, private val settings: SettingsRepository) {
 
-    /**  pack where the sticker will be saved, if it was started from one: it also takes its name */
-    suspend fun create(mode: ProjectMode, picks: List<Picked>, pack: Pack? = null, onProgress: (Float) -> Unit = {}): Added {
-        val empty = projects.create(mode, pack?.name ?: AutomaticName.at(LocalDateTime.now())).copy(packId = pack?.id)
+    /**
+     * @param mode null to decide it from the only file there is: still if it is a picture, and animated if it is a GIF
+     * @param pack where the sticker will be saved, if it was started from one: it also takes its name
+     * @param finished it already was a sticker: nothing of what the user has set for the new ones is added to it
+     */
+    suspend fun create(mode: ProjectMode?, picks: List<Picked>, pack: Pack? = null, finished: Boolean = false, onProgress: (Float) -> Unit = {}): Added {
+        val new = projects.create(mode ?: ProjectMode.ANIMATED, pack?.name ?: AutomaticName.at(LocalDateTime.now())).copy(packId = pack?.id)
+        val empty = if (finished) new.copy(outline = new.outline.copy(enabled = false), export = new.export.copy(quality = FINISHED_QUALITY)) else new
         try {
-            val added = add(empty, picks, asLayer = false, onProgress)
+            var added = add(empty, picks, asLayer = false, onProgress)
             if (picks.isNotEmpty() && added.failures.size == picks.size) throw IllegalArgumentException(added.failures.first())
+            if (mode == null) when (added.project.sources.single().kind) {
+                SourceKind.IMAGE -> added = Added(added.project.copy(mode = ProjectMode.STATIC), added.selectedId, added.failures)
+                SourceKind.ANIMATION -> Unit
+                else -> throw IllegalArgumentException("Un video o un sonido necesita pasar por el estudio")
+            }
             projects.save(added.project)
             return added
         } catch (e: Throwable) {
-            projects.delete(empty.id)
+            // Also when it was cancelled, and then nothing that can wait would run.
+            withContext(NonCancellable) { projects.delete(empty.id) }
             throw e
         }
     }
@@ -102,7 +116,8 @@ class ProjectFactory(private val projects: ProjectRepository, private val settin
                 else -> {
                     val start = Timeline.passUs(project)
                     val clip = visual(source, stillUs).copy(transform = Transform(scale = project.outline.roomIn(project.canvas)))
-                    project = project.copy(clips = project.clips + clip)
+                    // A GIF keeps its rhythm, even if it is quicker than what the settings say.
+                    project = project.copy(clips = project.clips + clip, fps = max(project.fps, min(source.framesPerSecond, MAX_FPS)))
                     selected = clip.id
                     if (source.kind == SourceKind.VIDEO && source.hasAudio && separate) {
                         project = project.copy(audio = project.audio + extracted(source, clip, start))
@@ -132,6 +147,10 @@ class ProjectFactory(private val projects: ProjectRepository, private val settin
 
     companion object {
         const val SLIDE_US = 500_000L
+        private const val MAX_FPS = 30
+
+        /** It has already lost quality once. */
+        private const val FINISHED_QUALITY = 95
 
         /** Part of a video or sound chosen at first: the longest that WhatsApp admits in a sticker. */
         private const val FIRST_PART_US = WhatsAppRules.MAX_ANIMATION_MS * 1000L

@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -76,6 +75,10 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
         return StickerFile(data, false, 0, 1, quality, 0, data.size <= limit)
     }
 
+    /** Animated if something moves, and if not a normal image: WhatsApp wants it that way, and its size limit is also different. */
+    suspend fun sticker(project: StickerProject, settings: ExportSettings, onAttempt: (Int) -> Unit = {}, onProgress: (Float) -> Unit = {}): StickerFile =
+        (if (Timeline.isStill(project)) null else animatedSticker(project, settings, onAttempt, onProgress).takeIf { it.animated }) ?: staticSticker(project, settings)
+
     /**
      * Animated sticker: one animation cycle, 10 seconds at most. With automatic fitting on, it first lowers the quality
      * and only then the frame rate.
@@ -88,13 +91,15 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
     ): StickerFile {
         val durationUs = min(Timeline.cycleUs(project), WhatsAppRules.MAX_ANIMATION_MS * 1000L)
         val fps = project.fps.coerceIn(1, 60)
-        val times = Timeline.frameTimes(durationUs, fps)
         val progress = SteadyProgress(onProgress)
         val raw = File(workspace.workDir, "export.raw")
         try {
+            val assets = ProjectAssets(context, workspace, exporting = true)
+            val grid = try { assets.frameGrid(project) } catch (e: Throwable) { assets.close(); throw e }
+            val times = grid.timesUs.filter { it < durationUs }.toLongArray()
             return RawFrames(raw, size, times.size).use { frames ->
                 val drawing = progress.stage(0.6f)
-                ProjectAssets(context, workspace, exporting = true).use { assets ->
+                assets.use {
                     val frame = StickerFrame(project, ProjectRenderer(assets))
                     for ((index, time) in times.withIndex()) {
                         currentCoroutineContext().ensureActive()
@@ -102,7 +107,7 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
                         drawing((index + 1f) / times.size)
                     }
                 }
-                fit(frames, times, durationUs, fps, settings, onAttempt, progress.stage(1f))
+                fit(frames, times, durationUs, fps, grid.followsAnimation, settings, onAttempt, progress.stage(1f))
             }
         } finally {
             raw.delete()
@@ -111,7 +116,7 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
 
     /** Chooses the frame rate and the quality. Drawing is the slow part: every rate is tried with the frames already drawn. */
     private suspend fun fit(
-        frames: RawFrames, times: LongArray, durationUs: Long, fps: Int, settings: ExportSettings, onAttempt: (Int) -> Unit, onProgress: (Float) -> Unit,
+        frames: RawFrames, times: LongArray, durationUs: Long, fps: Int, followsAnimation: Boolean, settings: ExportSettings, onAttempt: (Int) -> Unit, onProgress: (Float) -> Unit,
     ): StickerFile {
         val limit = WhatsAppRules.ANIMATED_MAX_BYTES
         var rate = fps
@@ -133,8 +138,13 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
                     quality = estimated
                     break
                 }
-                rate = slower.next()
-                parts = frames.changes(Timeline.framesAt(times.size, fps, rate), times, durationUs)
+                val before = parts.size
+                while (slower.hasNext() && parts.size == before) {
+                    rate = slower.next()
+                    val kept = if (followsAnimation) Timeline.everyFew(times, durationUs, rate) else Timeline.framesAt(times.size, fps, rate)
+                    if (followsAnimation) rate = min(rate, Math.round(kept.size * 1_000_000.0 / durationUs).toInt().coerceAtLeast(1))
+                    parts = frames.changes(kept, times, durationUs)
+                }
             }
         }
         // The estimate is almost always right. When it is not, what is left cannot be known.
@@ -154,10 +164,8 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
     /** Estimates the size from a few frames, to avoid encoding the whole animation many times. */
     private suspend fun largestQuality(frames: RawFrames, parts: List<Part>, wanted: Int, limit: Int): Int {
         val samples = if (parts.size <= SAMPLES) parts else List(SAMPLES) { parts[it * (parts.size - 1) / (SAMPLES - 1)] }.distinct()
-        val sampledArea = samples.sumOf { it.area.width().toLong() * it.area.height() }.toFloat()
-        val totalArea = parts.sumOf { it.area.width().toLong() * it.area.height() }.toFloat()
         suspend fun estimate(quality: Int): Float =
-            encodeAll(frames, samples, quality) {}.sumOf { it.data.size } * (totalArea / sampledArea) + parts.size * 24f
+            encodeAll(frames, samples, quality) {}.sumOf { it.data.size } * (parts.size.toFloat() / samples.size) + parts.size * 24f
 
         if (estimate(wanted) <= limit) return wanted
         var low = 1
@@ -182,11 +190,8 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
             result += group.map { part ->
                 async(Dispatchers.Default) {
                     val format = if (quality >= 100) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
-                    val still = FramePreparer.compress(frames.bitmap(part.index, part.area), format, quality)
-                    Webp.Frame(
-                        part.area.left, part.area.top, part.area.width(), part.area.height(), part.durationMs,
-                        blend = false, disposeToBackground = false, data = Webp.frameData(still),
-                    )
+                    val still = FramePreparer.compress(frames.bitmap(part.index), format, quality)
+                    Webp.Frame(0, 0, size, size, part.durationMs, blend = false, disposeToBackground = false, data = Webp.frameData(still))
                 }
             }.awaitAll()
             onProgress(result.size.toFloat() / parts.size)
@@ -321,8 +326,12 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
 
     private fun even(value: Float) = (value / 2).roundToInt() * 2
 
-    /** A piece of the animation: the area that changed since the previous frame. */
-    private class Part(val index: Int, val area: Rect, val durationMs: Int)
+    /**
+     * A picture of the animation and how long it is seen. It is always whole: the format allows keeping only the area that
+     * changes, but whoever shows the sticker smaller, which is always, rounds the position of each area on its own, and a
+     * still drawing jumps by a pixel from one frame to the next.
+     */
+    private class Part(val index: Int, val durationMs: Int)
 
     /** Draws the project centered in WhatsApp's 512 x 512 square, whatever the proportions of its canvas. */
     private inner class StickerFrame(private val project: StickerProject, private val renderer: ProjectRenderer) {
@@ -357,75 +366,46 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
             pixels = map.asIntBuffer()
         }
 
+        private var current = IntArray(side * side)
+        private var previous = IntArray(side * side)
+
+        /** Frames go in order. */
         fun put(index: Int, bitmap: Bitmap) {
-            val target = map.duplicate()
-            target.position(index * frameBytes)
-            target.limit((index + 1) * frameBytes)
-            bitmap.copyPixelsToBuffer(target)
+            bitmap.copyPixelsToBuffer(IntBuffer.wrap(current))
+            if (index > 0) Grain.settle(previous, current, side)
+            val target = pixels.duplicate()
+            target.position(index * side * side)
+            target.put(current)
+            current = previous.also { previous = current }
         }
 
-        private fun row(frame: Int, y: Int, from: Int, into: IntArray) {
+        private fun pixels(frame: Int): IntBuffer {
             val view = pixels.duplicate()
-            view.position(frame * side * side + y * side + from)
-            view.get(into)
+            view.position(frame * side * side)
+            view.limit(view.position() + side * side)
+            return view.slice()
         }
 
-        /** Of the frames [shown], joins the identical ones and finds the smallest area that changes in each of the others. */
+        /** Of the frames [shown], joins the identical ones that follow each other. */
         fun changes(shown: List<Int>, times: LongArray, durationUs: Long): List<Part> {
             val parts = ArrayList<Part>()
-            var area: Rect? = Rect(0, 0, side, side)
             var start = 0
             fun close(end: Int) {
                 val from = times[shown[start]] / 1000
                 val to = (if (end < shown.size) times[shown[end]] else durationUs) / 1000
-                parts += Part(shown[start], area!!, max(WhatsAppRules.MIN_FRAME_MS, (to - from).toInt()))
+                parts += Part(shown[start], max(WhatsAppRules.MIN_FRAME_MS, (to - from).toInt()))
             }
             for (index in 1 until shown.size) {
-                val changed = difference(shown[index - 1], shown[index]) ?: continue
+                if (pixels(shown[index - 1]) == pixels(shown[index])) continue
                 close(index)
                 start = index
-                area = changed
             }
             close(shown.size)
             return parts
         }
 
-        private fun difference(before: Int, after: Int): Rect? {
-            val a = IntArray(side)
-            val b = IntArray(side)
-            var left = side
-            var right = -1
-            var top = -1
-            var bottom = -1
-            for (y in 0 until side) {
-                row(before, y, 0, a)
-                row(after, y, 0, b)
-                if (a.contentEquals(b)) continue
-                if (top < 0) top = y
-                bottom = y
-                var x = 0
-                while (a[x] == b[x]) x++
-                left = min(left, x)
-                x = side - 1
-                while (a[x] == b[x]) x--
-                right = max(right, x)
-            }
-            if (top < 0) return null
-            // The format only allows even offsets.
-            return Rect(left and 1.inv(), top and 1.inv(), right + 1, bottom + 1)
-        }
-
-        fun bitmap(index: Int, area: Rect): Bitmap {
-            val width = area.width()
-            val buffer = IntBuffer.allocate(width * area.height())
-            val line = IntArray(width)
-            for (y in area.top until area.bottom) {
-                row(index, y, area.left, line)
-                buffer.put(line)
-            }
-            buffer.rewind()
-            return Bitmap.createBitmap(width, area.height(), Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(buffer) }
-        }
+        fun bitmap(index: Int): Bitmap =
+            Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(pixels(index)) }
 
         override fun close() = access.close()
     }

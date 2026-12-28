@@ -68,6 +68,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.blakestickeraudio.Incoming
 import dev.blakestickeraudio.data.AppSettings
+import dev.blakestickeraudio.data.Backup
 import dev.blakestickeraudio.design.ConfirmDialog
 import dev.blakestickeraudio.design.ProgressOverlay
 import dev.blakestickeraudio.design.Studio
@@ -77,12 +78,16 @@ import dev.blakestickeraudio.ui.export.ExportScreen
 import dev.blakestickeraudio.ui.importer.ImportPurpose
 import dev.blakestickeraudio.ui.importer.ImportScreen
 import dev.blakestickeraudio.ui.importer.Picked
+import dev.blakestickeraudio.ui.importer.StickerBatch
 import dev.blakestickeraudio.ui.library.LibraryScreen
 import dev.blakestickeraudio.ui.library.PackScreen
 import dev.blakestickeraudio.ui.projects.ProjectsScreen
 import dev.blakestickeraudio.ui.settings.SettingsScreen
 import dev.blakestickeraudio.ui.studio.StudioScreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 private enum class Tab(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
@@ -112,7 +117,10 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
     val route = entry?.destination?.route
     val tab = Tab.entries.firstOrNull { it.route == route }
     var shared by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var opening by remember { mutableStateOf(false) }
+    var task by remember { mutableStateOf<Task?>(null) }
+    var recovering by remember { mutableStateOf(false) }
+    /** Stickers just made from several pictures: the library shows them selected, ready to go into a pack. */
+    var created by remember { mutableStateOf<List<String>>(emptyList()) }
     var received by remember { mutableStateOf<Uri?>(null) }
 
     val message: (String) -> Unit = { text ->
@@ -123,22 +131,60 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
     }
     val openEditor: (String) -> Unit = { navigation.navigate("editor/$it") { launchSingleTop = true } }
     val openPack: (String) -> Unit = { navigation.navigate("pack/$it") { launchSingleTop = true } }
-    val importDocument: (Uri) -> Unit = { uri ->
+    val showStickers: (List<String>) -> Unit = {
+        created = it
+        navigation.toTab(Tab.LIBRARY)
+    }
+    /** Something that takes a while and does not depend on the screen that is open. */
+    fun run(title: String, error: String, block: suspend (report: (String?, Float, String?) -> Unit) -> Unit) {
         scope.launch {
-            opening = true
+            val job = coroutineContext.job
+            task = Task(title, -1f, null, job)
             try {
-                when (val result = Documents.import(context, graph, uri)) {
-                    is Documents.Result.Project -> openEditor(result.id)
-                    is Documents.Result.Pack -> {
-                        openPack(result.id)
-                        message("Paquete importado")
-                    }
-                }
+                block { name, progress, detail -> task = Task(name ?: title, progress, detail, job) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                message(e.readable("No se pudo abrir el archivo"))
+                message(e.readable(error))
             } finally {
-                opening = false
+                task = null
             }
+        }
+    }
+    val importDocument: (Uri) -> Unit = { uri ->
+        run("Importando", "No se pudo abrir el archivo") { report ->
+            when (val result = Documents.import(context, graph, uri) { report("Restaurando la copia", it, null) }) {
+                is Documents.Result.Project -> openEditor(result.id)
+                is Documents.Result.Pack -> {
+                    openPack(result.id)
+                    message("Paquete importado")
+                }
+                is Documents.Result.Copy -> {
+                    navigation.toTab(Tab.LIBRARY)
+                    message(described(result.restored))
+                }
+            }
+        }
+    }
+    val saveCopy: (Uri) -> Unit = { uri ->
+        run("Guardando la copia", "No se pudo guardar la copia") { report ->
+            val saved = Documents.saveBackup(context, graph, uri) { report(null, it, null) }
+            message("Copia guardada: ${contents(saved)}")
+        }
+    }
+    val recoverStickers: (List<Uri>) -> Unit = { uris ->
+        val picks = uris.take(MAX_RECOVERED).map(::Picked)
+        run("Recuperando", "No se pudieron recuperar") { report ->
+            val made = StickerBatch(graph, context.applicationContext).create(picks, null, finished = true) { step ->
+                report("Recuperando ${step.index + 1} de ${picks.size}", step.whole, if (step.attempt > 1) fittingText(step.attempt) else null)
+            }
+            showStickers(made.stickers)
+            message(buildString {
+                append(if (made.stickers.size == 1) "1 sticker recuperado" else "${made.stickers.size} stickers recuperados")
+                if (made.failures.isNotEmpty()) append(". ${count(made.failures.size, "no se pudo abrir", "no se pudieron abrir")}")
+                if (uris.size > picks.size) append(". Se recuperan $MAX_RECOVERED cada vez: repite con los demás")
+                append(".")
+            })
         }
     }
 
@@ -166,7 +212,7 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
                 popExitTransition = { if (initialState.isTab) fadeOut(tween(140)) else slideOutHorizontally(tween(220)) { it / 5 } + fadeOut(tween(160)) },
             ) {
                 composable(Tab.LIBRARY.route) {
-                    LibraryScreen(openPack, openEditor, onCreate = { navigation.toTab(Tab.STUDIO) }, onImport = importDocument, onMessage = message)
+                    LibraryScreen(openPack, openEditor, onCreate = { navigation.toTab(Tab.STUDIO) }, onImport = importDocument, onMessage = message, created = created, onCreatedShown = { created = emptyList() }, onRecover = { recovering = true })
                 }
                 composable(Tab.STUDIO.route) {
                     StudioScreen(onOpenProject = openEditor, onPick = { navigation.navigate("pick/$it") }, onMessage = message)
@@ -177,11 +223,13 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
                 composable(Tab.IMPORT.route) {
                     ImportScreen(
                         ImportPurpose.ANY, settings.galleryColumns, openEditor, {}, message, incoming = shared, onIncomingHandled = { shared = emptyList() },
+                        onStickers = showStickers,
                     )
                 }
-                composable(Tab.SETTINGS.route) { SettingsScreen(message) }
+                composable(Tab.SETTINGS.route) { SettingsScreen(message, saveCopy, onRecover = { recovering = true }) }
                 composable(PICK, listOf(navArgument("pack") { nullable = true })) { entry ->
                     val purpose = ImportPurpose.valueOf(entry.arguments?.getString("purpose") ?: ImportPurpose.ANY.name)
+                    val pack = entry.arguments?.getString("pack")
                     ImportScreen(
                         purpose, settings.galleryColumns,
                         onOpenProject = { id -> navigation.navigate("editor/$id") { popUpTo(PICK) { inclusive = true } } },
@@ -192,7 +240,12 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
                             }
                             navigation.popBackStack()
                         },
-                        onMessage = message, onBack = { navigation.popBackStack() }, packId = entry.arguments?.getString("pack"),
+                        onMessage = message, onBack = { navigation.popBackStack() }, packId = pack,
+                        onStickers = { stickers ->
+                            navigation.popBackStack()
+                            // Opened from a pack, they are already in it.
+                            if (pack == null) showStickers(stickers)
+                        },
                     )
                 }
                 composable("pack/{id}") { entry ->
@@ -233,10 +286,11 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
         SnackbarHost(snackbar, place) {
             Snackbar(it, shape = MaterialTheme.shapes.medium, containerColor = Studio.SurfaceHighest, contentColor = Studio.Text)
         }
-        if (opening) ProgressOverlay("Importando", -1f, Modifier.fillMaxSize())
+        if (recovering) RecoverSheet({ recovering = false }, importDocument, recoverStickers)
+        task?.let { ProgressOverlay(it.title, it.progress, Modifier.fillMaxSize(), onCancel = { it.job.cancel() }, detail = it.detail) }
         received?.let { uri ->
             ConfirmDialog(
-                "¿Importar este archivo?", "Otra app lo ha abierto con BlakeStickerAudio. Se guardará como un paquete de stickers o un proyecto tuyo.", "Importar",
+                "¿Importar este archivo?", "Otra app lo ha abierto con BlakeStickerAudio. Se guardará como un paquete de stickers, un proyecto o una copia tuya.", "Importar",
                 onDismiss = { received = null },
                 onConfirm = {
                     received = null
@@ -246,6 +300,21 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
             )
         }
     }
+}
+
+private class Task(val title: String, val progress: Float, val detail: String?, val job: Job)
+
+/** Each one is converted, which takes a while. */
+private const val MAX_RECOVERED = 100
+
+private fun contents(copy: Backup.Summary) =
+    listOf(count(copy.stickers, "sticker", "stickers"), count(copy.packs, "paquete", "paquetes"), count(copy.projects, "proyecto", "proyectos")).let { "${it[0]}, ${it[1]} y ${it[2]}" }
+
+private fun described(copy: Backup.Summary) = buildString {
+    append(if (copy.stickers + copy.packs + copy.projects == 0) "No había nada que recuperar" else "Recuperado: ${contents(copy)}")
+    if (copy.already > 0) append(". Lo que ya tenías sigue igual")
+    if (copy.damaged > 0) append(". ${count(copy.damaged, "elemento estaba dañado", "elementos estaban dañados")}")
+    append(".")
 }
 
 private val androidx.navigation.NavBackStackEntry.isTab get() = Tab.entries.any { it.route == destination.route }

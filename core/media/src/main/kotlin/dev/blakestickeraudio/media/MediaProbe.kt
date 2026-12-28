@@ -21,6 +21,8 @@ data class MediaInfo(
     val height: Int = 0,
     val durationUs: Long = 0,
     val hasAudio: Boolean = false,
+    /** Of an animation. */
+    val frames: Int = 0,
 )
 
 class UnsupportedMediaException(message: String) : IOException(message)
@@ -48,6 +50,7 @@ object MediaProbe {
             width = info.width,
             height = info.height,
             durationUs = if (info.isAnimated) info.durationMs * 1000L else 0,
+            frames = info.frames.size,
         )
     }
 
@@ -63,7 +66,7 @@ object MediaProbe {
         checkAnimation(decoder.width, decoder.height, frames)
         if (frames == 0) throw UnsupportedMediaException("El GIF está dañado")
         val kind = if (frames > 1) SourceKind.ANIMATION else SourceKind.IMAGE
-        return MediaInfo(kind, "image/gif", decoder.width, decoder.height, if (frames > 1) duration else 0)
+        return MediaInfo(kind, "image/gif", decoder.width, decoder.height, if (frames > 1) duration else 0, frames = frames)
     }
 
     /** Of a video or sound. Android reads it in a process of its own, isolated from the app. */

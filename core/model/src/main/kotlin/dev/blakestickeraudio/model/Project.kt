@@ -96,7 +96,11 @@ data class MediaSource(
     val durationUs: Long = 0,
     val hasAudio: Boolean = false,
     val sizeBytes: Long = 0,
-)
+    /** Of an animation. Zero in projects from before. */
+    val frames: Int = 0,
+) {
+    val framesPerSecond: Int get() = if (durationUs > 0) Math.round(frames * 1_000_000.0 / durationUs).toInt() else 0
+}
 
 @Serializable
 data class Transform(

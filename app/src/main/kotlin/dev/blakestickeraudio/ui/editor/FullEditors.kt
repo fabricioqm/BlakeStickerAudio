@@ -100,8 +100,9 @@ fun FullEditorHost(model: EditorViewModel, editor: FullEditor) {
             }
         }
         is FullEditor.Background -> {
-            val clip = project.clips.firstOrNull { it.id == editor.id }?.takeIf { project.source(it.sourceId)?.kind != SourceKind.IMAGE }
-            MaskEditor(model, editor.id, clip, close)
+            val kind = project.clips.firstOrNull { it.id == editor.id }?.let { project.source(it.sourceId)?.kind }
+            val clip = project.clips.firstOrNull { it.id == editor.id }?.takeIf { kind != SourceKind.IMAGE }
+            MaskEditor(model, editor.id, clip, kind == SourceKind.ANIMATION, close)
         }
         is FullEditor.Frames -> {
             val clip = project.clips.firstOrNull { it.id == editor.clipId }

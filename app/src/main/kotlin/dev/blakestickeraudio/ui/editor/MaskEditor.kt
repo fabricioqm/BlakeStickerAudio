@@ -178,9 +178,10 @@ private class MaskCanvas(val picture: Bitmap, mask: Mask) {
  * it is asked for.
  *
  * @param video the clip, when it is a video or animation: the levels are chosen on a frame and used on all of them
+ * @param animation whether that clip is an animation, such as a GIF, to call it by its name
  */
 @Composable
-fun MaskEditor(model: EditorViewModel, id: String, video: VisualClip?, onClose: () -> Unit) {
+fun MaskEditor(model: EditorViewModel, id: String, video: VisualClip?, animation: Boolean, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val save = rememberFileSaver({ model.messages.tryEmit(it) }, "image/png")
     var canvas by remember { mutableStateOf<MaskCanvas?>(null) }
@@ -211,7 +212,7 @@ fun MaskEditor(model: EditorViewModel, id: String, video: VisualClip?, onClose: 
                 cutout = found
                 if (found.limited) notice = "Se usó el modo rápido, menos preciso: el teléfono tiene poca memoria libre."
             } catch (e: NoSubjectException) {
-                notice = if (video != null) "En este fotograma no se distingue un elemento principal. Prueba en otro momento del video." else "No se distingue un elemento principal. Prueba con la varita o el borrador."
+                notice = if (video != null) "En este fotograma no se distingue un elemento principal. Prueba en otro momento ${if (animation) "de la animación" else "del video"}." else "No se distingue un elemento principal. Prueba con la varita o el borrador."
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 notice = "No se pudo analizar la imagen"
@@ -256,7 +257,7 @@ fun MaskEditor(model: EditorViewModel, id: String, video: VisualClip?, onClose: 
     }
 
     FullScreenTool(
-        "Quitar fondo", if (video != null) "Se aplicará a todo el video" else "Dos dedos para acercar", onClose,
+        "Quitar fondo", if (animation) "Se aplicará a toda la animación" else if (video != null) "Se aplicará a todo el video" else "Dos dedos para acercar", onClose,
         onDone = {
             if (video != null) {
                 onClose()
@@ -299,7 +300,7 @@ fun MaskEditor(model: EditorViewModel, id: String, video: VisualClip?, onClose: 
                     Text("Detecta lo principal y quita lo demás. Después eliges cuánto con las barras.", style = MaterialTheme.typography.bodyMedium, color = Studio.TextSoft)
                     MainButton("Quitar el fondo", ::detect, Modifier.fillMaxWidth(), Icons.Rounded.AutoAwesome, enabled = current != null && working == null)
                     if (video?.frameMasksFile != null) {
-                        SoftButton("Devolver el fondo al video", {
+                        SoftButton(if (animation) "Devolver el fondo a la animación" else "Devolver el fondo al video", {
                             model.restoreBackground(id)
                             onClose()
                         }, Modifier.fillMaxWidth(), Icons.Rounded.RestartAlt)

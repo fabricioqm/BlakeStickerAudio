@@ -215,6 +215,8 @@ class EngineTest {
         assertTrue(info.isAnimated && sticker.fits)
         assertEquals(512 to 512, info.width to info.height)
         assertEquals(3_000.0, info.durationMs.toDouble(), 5.0)
+        // Frames that only bring the area that changes are placed each with its own rounding when shown smaller: the drawing jumps.
+        assertTrue(info.frames.size > 3 && info.frames.all { it.x == 0 && it.y == 0 && it.width == 512 && it.height == 512 })
         val facts = WhatsAppRules.StickerFacts(true, info.width, info.height, sticker.webp.size.toLong(), info.durationMs, info.frames.minOf { it.durationMs })
         assertEquals(emptyList(), WhatsAppRules.check(facts))
 
@@ -332,7 +334,7 @@ class EngineTest {
             val started = SystemClock.elapsedRealtime()
             val mask = remover.cutout(picture, 600).mask()
             val precise = SystemClock.elapsedRealtime()
-            val quick = remover.frameMask(picture, 600, CutoutOptions(strength = 0.7f))
+            val quick = assertNotNull(remover.frameCutout(picture, 600)).mask(CutoutOptions(strength = 0.7f))
             Log.i("EngineTest", "Background: picture ${precise - started} ms, frame ${SystemClock.elapsedRealtime() - precise} ms")
             for ((name, result) in listOf("picture" to mask, "frame" to quick)) {
                 assertEquals(600 to 400, result.width to result.height, name)
@@ -341,6 +343,63 @@ class EngineTest {
                 assertTrue(alpha(10, 10) < 30 && alpha(590, 390) < 30, "$name, background")
             }
             assertFailsWith<NoSubjectException> { remover.cutout(Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888), 300) }
+        }
+    }
+
+    /** The grain of a GIF changes in every frame, but the outline of what does not move must not. */
+    @Test fun theOutlineOfAnAnimationDoesNotTremble() {
+        val random = java.util.Random(9)
+        val store = File(workspace.workDir, "grain.bsf")
+        FrameStore.Writer(store, 300, 240).use { writer ->
+            for (k in 0 until 8) {
+                val picture = Bitmap.createBitmap(300, 240, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(picture)
+                canvas.drawColor(Color.rgb(120, 170, 120))
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                paint.color = Color.rgb(200, 60, 40)
+                canvas.drawCircle(150f, 120f, 70f, paint)
+                paint.color = Color.BLACK
+                canvas.drawCircle(125f, if (k < 4) 100f else 106f, 9f, paint)
+                canvas.drawCircle(175f, 100f, 9f, paint)
+                val pixels = IntArray(300 * 240).also { picture.getPixels(it, 0, 300, 0, 0, 300, 240) }
+                for (i in pixels.indices) {
+                    val grain = random.nextInt(9) - 4
+                    fun tone(shift: Int) = ((pixels[i] shr shift and 0xFF) + grain).coerceIn(0, 255) shl shift
+                    pixels[i] = (0xFF shl 24) or tone(16) or tone(8) or tone(0)
+                }
+                picture.setPixels(pixels, 0, 300, 0, 0, 300, 240)
+                writer.add(k * 50_000L, FramePreparer.compress(picture, Bitmap.CompressFormat.PNG, 100))
+            }
+            writer.finish(400_000)
+        }
+        val frames = assertNotNull(FrameStore.open(store))
+        val part = workspace.maskFile("part.bsf")
+        val whole = workspace.maskFile("whole.bsf")
+        BackgroundRemover(context).use { remover ->
+            val masker = FrameMasker(remover, 300)
+            val seen = ArrayList<Float>()
+            runBlocking {
+                masker.write(frames, FrameMasker.framesToMask(frames, true, 100_000L until 300_000, 100_000, 66_666), CutoutOptions(), null, part, 300_000)
+                assertNotNull(FrameStore.open(part)).use { known ->
+                    assertEquals(listOf(100_000L, 150_000, 200_000, 250_000), known.timesUs.toList())
+                    masker.write(frames, FrameMasker.framesToMask(frames, true, 0L until 400_000, 0, 66_666), CutoutOptions(), known, whole, 400_000) { seen += it }
+                }
+            }
+            assertEquals(seen.sorted(), seen)
+            assertEquals(1f, seen.last(), 0.001f)
+        }
+        frames.use {
+            assertNotNull(FrameStore.open(whole)).use { masks ->
+                assertEquals(frames.timesUs.toList(), masks.timesUs.toList(), "one mask for each frame")
+                assertEquals(400_000L, masks.endUs)
+                val alphas = List(masks.count) { masks.mask(it) }
+                for ((before, after) in alphas.zipWithNext()) {
+                    val changed = before.indices.count { abs((before[it].toInt() and 0xFF) - (after[it].toInt() and 0xFF)) > 40 }
+                    assertTrue(changed < 60, "$changed points of the outline change in a frame")
+                }
+                assertTrue(alphas.all { it[120 * 300 + 150].toInt() and 0xFF > 200 && it[5 * 300 + 5].toInt() and 0xFF < 30 })
+                assertNotNull(FrameStore.open(part)).use { assertTrue(it.mask(1).contentEquals(alphas[3]), "the masks that were already made are kept") }
+            }
         }
     }
 

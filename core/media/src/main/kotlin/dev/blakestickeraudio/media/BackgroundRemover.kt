@@ -1,6 +1,5 @@
 package dev.blakestickeraudio.media
 
-import dev.blakestickeraudio.model.CutoutOptions
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtException
@@ -43,20 +42,20 @@ class BackgroundRemover(private val context: Context) : AutoCloseable {
         } catch (_: TooHeavyException) {
             true
         }
-        return lightCutout(lightAnswer(picture) ?: throw NoSubjectException(), pixels, w, h, limited)
+        return lightCutout(lightAnswer(reduced(picture)) ?: throw NoSubjectException(), pixels, w, h, limited)
     }
 
-    /** Mask of a frame of a video. A frame without any subject gives an empty mask instead of an error. */
-    fun frameMask(picture: Bitmap, maxSide: Int, options: CutoutOptions): Mask {
+    /** What is seen in a single frame of a video, or null if nothing stands out. To cut many, see [FrameMasker]. */
+    fun frameCutout(picture: Bitmap, maxSide: Int): Cutout? = lightAnswer(reduced(picture))?.let { lightCutout(it, picture, maxSide) }
+
+    /** Fits an answer of the light model to the edges of its picture. */
+    internal fun lightCutout(answer: FloatArray, picture: Bitmap, maxSide: Int): Cutout {
         val (w, h) = Masks.sizeFor(picture.width, picture.height, maxSide)
-        return frameCutout(picture, maxSide)?.mask(options) ?: Mask(w, h, ByteArray(w * h))
+        return lightCutout(answer, pixels(picture, w, h), w, h)
     }
 
-    /** What is seen in a frame of a video, or null if nothing stands out. */
-    fun frameCutout(picture: Bitmap, maxSide: Int): Cutout? {
-        val (w, h) = Masks.sizeFor(picture.width, picture.height, maxSide)
-        return lightAnswer(picture)?.let { lightCutout(it, pixels(picture, w, h), w, h) }
-    }
+    /** What the light model looks at: the whole picture in a small square. */
+    internal fun reduced(picture: Bitmap): IntArray = pixels(picture, LIGHT_SIDE, LIGHT_SIDE)
 
     override fun close() {
         if (lightSession.isInitialized()) lightSession.value.close()
@@ -70,9 +69,8 @@ class BackgroundRemover(private val context: Context) : AutoCloseable {
         return IntArray(w * h).also { scaled.getPixels(it, 0, w, 0, 0, w, h) }
     }
 
-    /** Answer of the light model (0 to 1), or null if it found nothing. */
-    private fun lightAnswer(picture: Bitmap): FloatArray? {
-        val pixels = pixels(picture, LIGHT_SIDE, LIGHT_SIDE)
+    /** Answer of the light model (0 to 1) for a picture already [reduced], or null if it found nothing. */
+    internal fun lightAnswer(pixels: IntArray): FloatArray? {
         val brightest = pixels.maxOf { max(it shr 16 and 0xFF, max(it shr 8 and 0xFF, it and 0xFF)) }.coerceAtLeast(1)
         val output = run(lightSession.value, pixels, LIGHT_SIDE, brightest.toFloat())
         val highest = output.max()
@@ -151,15 +149,15 @@ class BackgroundRemover(private val context: Context) : AutoCloseable {
         }
     }
 
-    private companion object {
-        const val LIGHT_SIDE = 320
-        const val PRECISE_SIDE = 512
-        const val PRECISE_MEMORY = 1_150L * 1024 * 1024
-        const val DAY_MS = 24 * 3600_000L
-        val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
-        val DEVIATION = floatArrayOf(0.229f, 0.224f, 0.225f)
+    companion object {
+        internal const val LIGHT_SIDE = 320
+        private const val PRECISE_SIDE = 512
+        private const val PRECISE_MEMORY = 1_150L * 1024 * 1024
+        private const val DAY_MS = 24 * 3600_000L
+        private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
+        private val DEVIATION = floatArrayOf(0.229f, 0.224f, 0.225f)
 
         /** Two at the same time would need twice the memory. */
-        val preciseLock = Any()
+        private val preciseLock = Any()
     }
 }

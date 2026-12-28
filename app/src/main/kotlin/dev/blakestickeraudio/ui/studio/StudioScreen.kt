@@ -67,7 +67,7 @@ fun StudioScreen(onOpenProject: (String) -> Unit, onPick: (ImportPurpose) -> Uni
         TopBar("Estudio")
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Studio.Edge), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             ModeCard(
-                "Sticker estático", "Una imagen con fondo transparente, texto, dibujos y borde.", "PNG, JPG y WebP", "Elegir imagen",
+                "Sticker estático", "Una o varias imágenes con fondo transparente, texto, dibujos y borde. Un GIF se convierte entero, sin editarlo.", "PNG, JPG, WebP y GIF", "Elegir imágenes",
                 { onPick(ImportPurpose.STATIC) }, { blank(ProjectMode.STATIC) },
             ) { StillArt() }
             ModeCard(

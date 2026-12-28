@@ -196,3 +196,10 @@ fun Throwable.readable(default: String): String {
         else -> text
     }
 }
+
+/** Rates to choose from, with the one in use: that of a GIF can be any. */
+fun frameRates(current: Int): List<Int> = (listOf(8, 10, 12, 15, 20, 24, 30) + current).distinct().sorted()
+
+/** What is happening while an animation is fitted to the size that WhatsApp admits. */
+fun fittingText(attempt: Int): String =
+    if (attempt <= 1) "Buscando la mejor calidad que admite WhatsApp" else "Intento $attempt: todavía pesa más de lo que admite WhatsApp"

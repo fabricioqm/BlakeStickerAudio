@@ -97,6 +97,8 @@ import dev.blakestickeraudio.ui.rememberFileSaver
 import dev.blakestickeraudio.ui.Sharing
 import dev.blakestickeraudio.ui.editor.ColorRow
 import dev.blakestickeraudio.ui.fileSize
+import dev.blakestickeraudio.ui.fittingText
+import dev.blakestickeraudio.ui.frameRates
 import dev.blakestickeraudio.ui.graphViewModel
 import dev.blakestickeraudio.ui.library.EmojiPicker
 import dev.blakestickeraudio.ui.preciseTime
@@ -161,7 +163,7 @@ fun ExportScreen(id: String, onBack: () -> Unit, onOpenPack: (String) -> Unit, o
                 val fitting = model.attempt > 0 && model.progress < 0
                 ProgressOverlay(
                     if (fitting) "Ajustando el tamaño" else "Creando el archivo", model.progress, Modifier.fillMaxSize(), model::cancel,
-                    detail = if (!fitting) null else if (model.attempt == 1) "Buscando la mejor calidad que admite WhatsApp" else "Intento ${model.attempt}: todavía pesa más de lo que admite WhatsApp",
+                    detail = if (fitting) fittingText(model.attempt) else null,
                 )
             } else {
                 ProgressOverlay("Guardando", SteadyProgress.UNKNOWN, Modifier.fillMaxSize())
@@ -262,7 +264,7 @@ private fun AnimatedSettings(model: ExportViewModel, project: StickerProject, se
             Hint("La animación dura ${preciseTime(cycle)} s y se repite sola.", icon = Icons.Rounded.Animation)
             if (cycle > WhatsAppRules.MAX_ANIMATION_MS * 1000L) Hint("WhatsApp admite hasta 10 s: se usarán los primeros 10. Para elegir otros, recorta o acelera en el editor.", icon = Icons.Rounded.Info, color = Studio.Graphics)
             Text("Fotogramas por segundo", style = MaterialTheme.typography.titleSmall, color = Studio.TextSoft)
-            ChoiceRow(listOf(8, 10, 12, 15, 20, 24, 30), project.fps, { "$it" }, model::changeFps)
+            ChoiceRow(frameRates(project.fps), project.fps, { "$it" }, model::changeFps)
         }
         QualitySettings(model, settings, "500 KB")
     }

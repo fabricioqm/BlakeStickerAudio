@@ -67,11 +67,13 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao, 
     /**
      * Saves a sticker. With [replaceId], updates that one in every pack where it already is.
      */
-    suspend fun save(new: NewSticker, replaceId: String? = null): Sticker = withContext(Dispatchers.IO) {
+    suspend fun save(new: NewSticker, replaceId: String? = null): Sticker = save(new, replaceId, newId(), System.currentTimeMillis())
+
+    private suspend fun save(new: NewSticker, replaceId: String?, newId: String, createdAt: Long): Sticker = withContext(Dispatchers.IO) {
         val info = Webp.parse(new.webp) ?: throw IOException("El sticker no es un WebP válido")
         val previous = replaceId?.let { dao.sticker(it) }
         val now = System.currentTimeMillis()
-        val id = previous?.id ?: newId()
+        val id = previous?.id ?: newId
         folder(id).mkdirs()
         write(image(id), new.webp)
         if (new.sound != null) write(sound(id), new.sound) else sound(id).delete()
@@ -87,7 +89,7 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao, 
             hasVideo = video(id).exists(),
             emojis = new.emojis.ifEmpty { previous?.emojis.orEmpty() },
             projectId = new.projectId ?: previous?.projectId,
-            createdAt = previous?.createdAt ?: now,
+            createdAt = previous?.createdAt ?: createdAt,
             updatedAt = now,
         )
         dao.save(sticker)
@@ -274,6 +276,29 @@ class StickerLibrary(private val context: Context, private val dao: LibraryDao, 
         }
         val good = intake.usable(stickers.filterNotNull()).iterator()
         return stickers.map { webp -> webp?.takeIf { good.next() } }
+    }
+
+    /** Puts back a sticker of a safety copy, which is still the same one. Returns false if its files are not what they say. */
+    internal suspend fun restore(
+        id: String, name: String, emojis: String, projectId: String?, createdAt: Long, picture: File, sound: File?, video: File?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val webp = usable(listOf(picture)).single() ?: return@withContext false
+        val heard = sound?.takeIf { it.length() <= WhatsAppRules.SOUND_MAX_BYTES }?.readBytes()?.takeIf { OggOpus.durationMs(it) > 0 }
+        val from = projectId?.takeIf { it.isNotEmpty() && it.all(Char::isLetterOrDigit) }
+        save(NewSticker(clean(name).ifEmpty { "Sticker" }, webp, heard, clean(emojis).take(40), from), null, id, createdAt.coerceIn(0, System.currentTimeMillis()))
+        if (video != null && intake.isVideo(video)) attachVideo(id, video)
+        true
+    }
+
+    internal suspend fun restorePack(pack: Pack, stickerIds: List<String>) {
+        val present = stickerIds.distinct().filter { dao.sticker(it) != null }
+        dao.insert(
+            pack.copy(
+                name = clean(pack.name).ifEmpty { "Paquete" }, publisher = clean(pack.publisher).ifEmpty { "BlakeStickerAudio" },
+                coverId = pack.coverId?.takeIf { it in present }, createdAt = pack.createdAt.coerceIn(0, pack.updatedAt),
+            ),
+        )
+        dao.addToPack(pack.id, present, pack.updatedAt)
     }
 
     suspend fun storageBytes(): Long = withContext(Dispatchers.IO) { root.sizeOnDisk() }

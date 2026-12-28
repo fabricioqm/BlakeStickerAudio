@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.util.LruCache
 import androidx.core.content.res.ResourcesCompat
 import dev.blakestickeraudio.model.AudioClip
+import dev.blakestickeraudio.model.FrameGrid
 import dev.blakestickeraudio.model.ImageLayer
 import dev.blakestickeraudio.model.MediaSource
 import dev.blakestickeraudio.model.SourceKind
@@ -150,6 +151,11 @@ class ProjectAssets(
         }
     }
 
+    /** When a sticker of this project draws each frame. The animations must be prepared. */
+    fun frameGrid(project: StickerProject): FrameGrid = FrameGrid.of(project) { clip ->
+        project.source(clip.sourceId)?.takeIf { it.kind == SourceKind.ANIMATION }?.let { frameStore(it, clip)?.timesUs }
+    }
+
     override fun layerPicture(project: StickerProject, layer: ImageLayer, side: Int): Bitmap? =
         project.source(layer.sourceId)?.let { still(it, layer.maskFile, side) }
 
@@ -180,7 +186,7 @@ class ProjectAssets(
 
     private fun stored(source: MediaSource, clip: VisualClip, sourceUs: Long): Bitmap? {
         val store = frameStore(source, clip) ?: return null
-        val index = store.indexAt(sourceUs)
+        val index = store.indexAt(shownAt(clip, sourceUs))
         val key = "${workspace.framesFile(source, clip).name}#$index#${clip.frameMasksFile}"
         frames[key]?.let { return it }
         val picture = store.bitmap(index) ?: return null
@@ -191,7 +197,17 @@ class ProjectAssets(
         // The same video may be used at several sizes, for example after dividing a clip and enlarging one half.
         val size = listOf(480, 960, 1920).first { it >= side || it == 1920 }
         val reader = readers.getOrPut("${source.id}@$size") { VideoFrameReader(workspace.sourceFile(source), size) }
-        return reader.frameAt(sourceUs)?.let { masked(it, clip, sourceUs) }
+        return reader.frameAt(shownAt(clip, sourceUs))?.let { masked(it, clip, sourceUs) }
+    }
+
+    /**
+     * A mask only fits the frame it was made for. When there is not one for each frame, the one that has it is shown for a
+     * little longer, instead of the next one with an outline that is not its own.
+     */
+    private fun shownAt(clip: VisualClip, sourceUs: Long): Long {
+        val masks = clip.frameMasksFile?.let { store(workspace.maskFile(it)) } ?: return sourceUs
+        val time = masks.timesUs[masks.indexAt(sourceUs)]
+        return if (sourceUs - time in 0..LONGEST_WAIT_US) time else sourceUs
     }
 
     private fun masked(picture: Bitmap, clip: VisualClip, sourceUs: Long): Bitmap {
@@ -204,5 +220,6 @@ class ProjectAssets(
     private companion object {
         const val STILL_CACHE_KB = 72 * 1024
         const val FRAME_CACHE_KB = 40 * 1024
+        const val LONGEST_WAIT_US = 70_000L
     }
 }

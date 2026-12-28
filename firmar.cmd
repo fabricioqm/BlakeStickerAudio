@@ -1,6 +1,6 @@
 @echo off
 rem Compila la version para publicar y la firma con la clave propia, que se guarda fuera del proyecto.
-rem La contrasena se escribe al firmar y no queda guardada en ningun sitio.
+rem La contrasena se lee del valor "code" de password.json, en la carpeta de la clave. Si no esta, se pide al firmar.
 rem
 rem   firmar             para telefonos: dist\BlakeStickerAudio-(version).apk
 rem   firmar emulador    la misma, que tambien arranca en un emulador x86_64
@@ -32,16 +32,39 @@ set "NEW=%APK%.tmp"
 set "LOG=%TEMP%\bsa-firma.txt"
 if not exist dist mkdir dist
 
+echo Compilando la version %VERSION%. Puede tardar un par de minutos. No cierres esta ventana.
 call "%~dp0gradlew.bat" :app:assembleRelease %OPTION% --console=plain -q < nul || exit /b 1
 
-echo Escribe la contrasena de la clave. No se vera al escribirla.
+echo.
+echo Compilada.
+rem Pasa a apksigner por una variable de entorno: ni se muestra ni aparece en la linea de comandos.
+set "BSA_PASS="
+set "PASS="
+if exist "%BSA_CLAVE%\password.json" for /f usebackq^ delims^=^ eol^= %%p in (`powershell -NoProfile -Command "[string](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $env:BSA_CLAVE 'password.json') | ConvertFrom-Json).code" 2^>nul`) do set "BSA_PASS=%%p"
+if defined BSA_PASS (
+    set "PASS=--ks-pass env:BSA_PASS"
+    echo Firmando con la contrasena guardada.
+) else (
+    echo Escribe la contrasena de la clave. No se vera al escribirla.
+)
+:sign
 rem El historial (lineage) demuestra que esta clave sustituye a la de las versiones 0.1.0 y 0.2.0. Sin el, Android no
 rem dejaria actualizarlas.
-call "%TOOLS%\apksigner.bat" sign --ks "%BSA_CLAVE%\blakestickeraudio.jks" --ks-key-alias blakestickeraudio ^
+call "%TOOLS%\apksigner.bat" sign --ks "%BSA_CLAVE%\blakestickeraudio.jks" --ks-key-alias blakestickeraudio %PASS% ^
     --lineage "%BSA_CLAVE%\blakestickeraudio.lineage" --rotation-min-sdk-version 30 ^
     --v1-signing-enabled false --v2-signing-enabled false --v3-signing-enabled true --v4-signing-enabled false ^
     --in "app\build\outputs\apk\release\BlakeStickerAudio-%VERSION%-prueba%SUFFIX%.apk" --out "%NEW%" 2> "%LOG%"
-if errorlevel 1 (
+set "FAILED=%ERRORLEVEL%"
+if not "%FAILED%"=="0" if defined BSA_PASS (
+    set "BSA_PASS="
+    set "PASS="
+    echo.
+    echo No se pudo firmar con la contrasena guardada en password.json. Corrige ese archivo, o escribela ahora.
+    echo No se vera al escribirla.
+    goto sign
+)
+set "BSA_PASS="
+if not "%FAILED%"=="0" (
     echo.
     echo No se pudo firmar. Comprueba la contrasena. El error completo esta en "%LOG%".
     if exist "%NEW%" del "%NEW%"

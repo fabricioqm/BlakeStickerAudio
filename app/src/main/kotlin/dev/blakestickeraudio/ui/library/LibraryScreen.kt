@@ -2,6 +2,7 @@ package dev.blakestickeraudio.ui.library
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
@@ -31,16 +33,19 @@ import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -64,10 +69,14 @@ import dev.blakestickeraudio.design.ToolButton
 import dev.blakestickeraudio.design.TopBar
 import dev.blakestickeraudio.ui.count
 import dev.blakestickeraudio.ui.graphViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun LibraryScreen(
     onOpenPack: (String) -> Unit, onOpenProject: (String) -> Unit, onCreate: () -> Unit, onImport: (Uri) -> Unit, onMessage: (String) -> Unit,
+    /** Stickers just made, to show them already selected. */
+    created: List<String> = emptyList(), onCreatedShown: () -> Unit = {}, onRecover: () -> Unit = {},
 ) {
     val model = graphViewModel { graph, _ -> LibraryViewModel(graph) }
     val state by model.visible.collectAsStateWithLifecycle()
@@ -79,12 +88,29 @@ fun LibraryScreen(
     var searching by rememberSaveable { mutableStateOf(false) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     var dialog by remember { mutableStateOf<LibraryDialog?>(null) }
+    val grid = rememberLazyGridState()
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onImport) }
 
     fun closeSearch() {
         searching = false
         model.query.value = ""
     }
+    LaunchedEffect(created) {
+        if (created.isEmpty()) return@LaunchedEffect
+        showPacks = false
+        closeSearch()
+        model.type.value = null
+        model.selection.value = created.toSet()
+        // The grid stays on the sticker that was first, which would leave the new ones above, out of sight.
+        withTimeoutOrNull(3_000) {
+            snapshotFlow { state.stickers.size to grid.layoutInfo.totalItemsCount }.first { (stickers, shown) -> stickers == shown && state.stickers.map { it.id }.containsAll(created) }
+            grid.scrollToItem(0)
+        }
+        onCreatedShown()
+    }
+    // What was selected is forgotten on leaving: when coming back with a new sticker it would look like the selected one.
+    val activity = LocalActivity.current
+    DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) model.clearSelection() } }
     BackHandler(searching) { closeSearch() }
     BackHandler(selection.isNotEmpty()) { model.clearSelection() }
 
@@ -122,7 +148,10 @@ fun LibraryScreen(
 
                 all.stickers.isEmpty() -> EmptyState(
                     Icons.Rounded.EmojiEmotions, "Aquí vivirán tus stickers", "Crea uno con una foto, un GIF o un video, y ponle el sonido que quieras.", Modifier.padding(top = 36.dp),
-                ) { MainButton("Crear sticker", onCreate, icon = Icons.Rounded.Add) }
+                ) {
+                    MainButton("Crear sticker", onCreate, icon = Icons.Rounded.Add)
+                    SoftButton("Recuperar mis stickers", onRecover, icon = Icons.Rounded.SettingsBackupRestore)
+                }
 
                 else -> {
                     ChoiceRow(
@@ -133,7 +162,7 @@ fun LibraryScreen(
                         EmptyState(Icons.Rounded.Search, "Sin resultados", "Ningún sticker coincide con lo que buscas.", Modifier.padding(top = 20.dp))
                     }
                     LazyVerticalGrid(
-                        GridCells.Fixed(3), Modifier.fillMaxSize(), contentPadding = PaddingValues(Studio.Edge, 12.dp, Studio.Edge, 96.dp),
+                        GridCells.Fixed(3), Modifier.fillMaxSize(), grid, contentPadding = PaddingValues(Studio.Edge, 12.dp, Studio.Edge, 96.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(state.stickers, key = { it.id }) { sticker ->

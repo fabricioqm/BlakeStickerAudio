@@ -19,6 +19,17 @@ eliminados se pueden cambiar o deshacer después.
 Los stickers toman el nombre de su paquete. Desde un paquete, **+** abre la galería: la foto elegida pasa por el editor y
 queda guardada en ese paquete.
 
+Al elegir varias imágenes para stickers estáticos, la app pregunta qué hacer con ellas: **Un sticker por imagen**, que los
+crea todos de una vez y cada uno se puede editar después, o **Juntarlas en un solo sticker**, que abre el estudio con todas.
+
+Ahí mismo se puede elegir un GIF. **Convertirlo tal cual** lo vuelve sticker animado de una vez: entero, con sus mismos
+fotogramas y sin nada que recortar. **Editarlo en el estudio** lo abre como un video. Si el GIF dura más de 10 s, que es el
+máximo de WhatsApp, se usan los primeros 10 y la app lo avisa.
+
+Cada fotograma se guarda entero. El formato permite guardar solo el trozo que cambia, pero al mostrar el sticker en pequeño
+cada trozo se coloca con su propio redondeo y el dibujo salta un píxel: así vibraban los creados con versiones anteriores a
+la 0.6.0. Para arreglar uno, basta con volver a exportarlo.
+
 ## Elegir la parte de un video
 
 La app no es un editor de video: de cada video se usa un solo rango, por ejemplo del segundo 3 al 4.
@@ -41,8 +52,9 @@ Se hace en el teléfono, sin conexión, y solo cuando se pide: **Quitar fondo** 
 - **Varita**, **Borrar** y **Recuperar**: retoques a mano, solo en imágenes. Se conservan al mover los controles.
 - **PNG**: guarda la imagen recortada con transparencia.
 
-En un video los niveles se eligen sobre el fotograma que se ve y se aplican a todos. **Devolver el fondo al video** lo deja
-como estaba.
+En un GIF o un video los niveles se eligen sobre el fotograma que se ve y se aplican a todos. El contorno se decide mirando
+todos los fotogramas juntos, no uno por uno: lo que está quieto se recorta siempre igual, para que el sticker no vibre. **Devolver el
+fondo** lo deja como estaba.
 
 Usa dos modelos: BiRefNet lite, preciso, que necesita alrededor de 1 GB de memoria libre, y U²-Net, rápido. El segundo se
 encarga de los videos, de los teléfonos con poca memoria y de las fotos en las que el primero no encuentra nada, como
@@ -84,7 +96,20 @@ paquete desde fuera: eso se hace en WhatsApp.
 ## Instalar
 
 Descarga la APK de la [última versión](https://github.com/fabricioqm/BlakeStickerAudio/releases/latest) y ábrela en un
-teléfono con Android 11 o superior. Las versiones nuevas se instalan encima y conservan stickers, proyectos y ajustes.
+teléfono con Android 11 o superior. Las versiones nuevas se instalan encima y conservan stickers, proyectos y ajustes: no
+hace falta desinstalar la anterior.
+
+## Copia de seguridad y recuperación
+
+Al desinstalar una app, Android borra lo que hay dentro. Hay tres formas de no perder los stickers:
+
+- **Conservar los datos**: al desinstalar, Android pregunta si se quieren conservar los datos de la app. Si se marca, todo
+  sigue ahí al volver a instalarla. Algunos fabricantes no muestran esa opción.
+- **Copia de seguridad**: en **Ajustes**, **Guardar una copia de todo** escribe un solo archivo (`.bsacopia`) con stickers,
+  sonidos, paquetes y proyectos donde se elija. **Recuperar mis stickers** lo restaura: añade lo que falta y no toca lo que
+  ya está. Los paquetes conservan su identificador, así que son los mismos para WhatsApp.
+- **Desde WhatsApp**: sin copia, **Recuperar mis stickers** abre la carpeta donde WhatsApp guarda los stickers de los chats
+  y convierte los que se elijan. Solo vuelve la imagen, sin su sonido ni su proyecto.
 
 ## Compilar
 
@@ -102,8 +127,8 @@ de las publicadas, que tienen su propia clave.
 ### Publicar una actualización
 
 1. Sube el número en [version.properties](version.properties), por ejemplo de `0.1.0` a `0.1.1`.
-2. Ejecuta `.\firmar.cmd` en Windows. Compila, pide la contraseña y deja la APK firmada en `dist`, con esa versión en el
-   nombre.
+2. Ejecuta `.\firmar.cmd` en Windows. Compila, firma y deja la APK en `dist`, con esa versión en el nombre. La
+   contraseña sale del valor `code` de `password.json`, en la carpeta de la clave; si no está, la pide.
 3. Publica la APK en Releases, con una etiqueta igual a la versión: `v0.1.1`.
 
 La clave (`blakestickeraudio.jks`) y su historial (`blakestickeraudio.lineage`) están en la carpeta

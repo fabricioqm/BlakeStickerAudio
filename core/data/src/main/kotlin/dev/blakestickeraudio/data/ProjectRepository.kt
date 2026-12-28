@@ -64,6 +64,8 @@ class ProjectRepository(
         return File(root, id)
     }
 
+    fun exists(id: String) = File(folder(id), FILE).isFile
+
     suspend fun create(mode: ProjectMode, name: String): StickerProject {
         val defaults = settings.current()
         val now = System.currentTimeMillis()
@@ -163,7 +165,7 @@ class ProjectRepository(
                 MediaSource(
                     id = id, kind = info.kind, fileName = target.name, displayName = name, mimeType = info.mimeType,
                     width = info.width, height = info.height, durationUs = info.durationUs, hasAudio = info.hasAudio,
-                    sizeBytes = target.length(),
+                    sizeBytes = target.length(), frames = info.frames,
                 )
             } catch (e: Throwable) {
                 target.delete()
@@ -205,9 +207,18 @@ class ProjectRepository(
         }
     }
 
-    /** Opens a project that anyone may have made. It only gets a place among the user's once all of it has been checked. */
-    suspend fun importFrom(input: InputStream): String = withContext(Dispatchers.IO) {
-        val id = newId()
+    /** Opens a project that anyone may have made, as a new one. */
+    suspend fun importFrom(input: InputStream): String = newId().also { id ->
+        open(id, input) { project, now -> project.copy(stickerId = null, packId = null, updatedAt = now) }
+    }
+
+    /** Puts back a project of a safety copy, which is still the same one. */
+    internal suspend fun restore(id: String, input: InputStream) =
+        open(id, input) { project, now -> project.copy(updatedAt = project.updatedAt.coerceIn(0, now)) }
+
+    /** It only gets a place among the user's once all of it has been checked. */
+    private suspend fun open(id: String, input: InputStream, adopt: (StickerProject, now: Long) -> StickerProject) = withContext(Dispatchers.IO) {
+        if (folder(id).exists()) throw IOException("El proyecto ya está en la app")
         val temporary = File(context.cacheDir, "$IMPORT$id")
         try {
             input.unpack(temporary.room(MAX_IMPORT), MAX_ENTRIES, { ensureActive() }) { name ->
@@ -234,8 +245,7 @@ class ProjectRepository(
             root.mkdirs()
             if (!temporary.renameTo(folder(id))) throw IOException("No se pudo guardar el proyecto")
             val now = System.currentTimeMillis()
-            save(project.copy(id = id, stickerId = null, packId = null, createdAt = project.createdAt.coerceIn(0, now), updatedAt = now))
-            id
+            save(adopt(project, now).copy(id = id, createdAt = project.createdAt.coerceIn(0, now)))
         } catch (e: Throwable) {
             folder(id).deleteRecursively()
             throw e
@@ -267,7 +277,7 @@ class ProjectRepository(
         internal const val FILE = "project.json"
         private const val TYPE = "BlakeStickerAudio project 1"
         private const val MAX_SOURCE = 2L * 1024 * 1024 * 1024
-        private const val MAX_IMPORT = 2L * 1024 * 1024 * 1024
+        internal const val MAX_IMPORT = 2L * 1024 * 1024 * 1024
         private const val MAX_JSON = 16L * 1024 * 1024
         private const val MAX_ENTRIES = 5_000
         private val ENTRY = Regex("""project\.json|thumb\.webp|(sources|masks)/${SafeFileName.pattern}""")

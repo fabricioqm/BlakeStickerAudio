@@ -33,17 +33,20 @@ internal fun InputStream.unpack(maxBytes: Long, maxEntries: Int, onProgress: () 
     }
 }
 
-/** Tells a project from a pack by its first elements, whatever the name of the file. */
-fun InputStream.holdsProject(): Boolean = ZipInputStream(buffered()).use { zip ->
+enum class DocumentKind { PACK, PROJECT, BACKUP }
+
+/** Tells the app's own files apart by their first elements, whatever their name. */
+fun InputStream.documentKind(): DocumentKind = ZipInputStream(buffered()).use { zip ->
     var entries = 0
     while (entries < 4) {
         val entry = zip.nextEntry ?: break
         entries++
-        if (entry.name == ProjectRepository.FILE) return true
+        if (entry.name == Backup.FILE) return DocumentKind.BACKUP
+        if (entry.name == ProjectRepository.FILE) return DocumentKind.PROJECT
         zip.copyLimited(Nowhere, StickerLibrary.MAX_IMPORT)
     }
-    if (entries == 0) throw IOException("No es un paquete de stickers ni un proyecto")
-    false
+    if (entries == 0) throw IOException("No es un paquete de stickers, un proyecto ni una copia de seguridad")
+    DocumentKind.PACK
 }
 
 /** Copies everything, unless it is more than [limit]. [onProgress] can stop it by throwing. */
@@ -61,7 +64,7 @@ internal fun InputStream.copyLimited(output: OutputStream, limit: Long, onProgre
 }
 
 /** Android has its own only since version 13. */
-private object Nowhere : OutputStream() {
+internal object Nowhere : OutputStream() {
     override fun write(b: Int) = Unit
     override fun write(b: ByteArray, off: Int, len: Int) = Unit
 }

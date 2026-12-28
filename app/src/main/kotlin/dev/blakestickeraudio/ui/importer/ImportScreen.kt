@@ -44,8 +44,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -102,6 +105,7 @@ import dev.blakestickeraudio.ui.friendlyDate
 import dev.blakestickeraudio.ui.graphViewModel
 import dev.blakestickeraudio.ui.rememberSoundPreview
 import dev.blakestickeraudio.ui.shortTime
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.TextStyle
@@ -140,6 +144,8 @@ fun ImportScreen(
     modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, incoming: List<Uri> = emptyList(), onIncomingHandled: () -> Unit = {},
     /** Pack for the sticker that will be created. */
     packId: String? = null,
+    /** Receives the stickers already finished, when one was made from each picture. */
+    onStickers: (List<String>) -> Unit = {},
 ) {
     val model = graphViewModel("import-$purpose-$packId") { graph, context -> ImportViewModel(graph, context, purpose, packId) }
     val context = LocalContext.current
@@ -171,17 +177,24 @@ fun ImportScreen(
         model.permissionsChanged(access != Access.NONE)
     }
 
-    fun use(choices: List<Choice>) = if (purpose.createsProject) model.decide(choices, onOpenProject) else onPicked(choices.map { Picked(it.uri) })
+    /** Leaving this screen before it has shown its message would lose it. */
+    fun leave(then: () -> Unit) {
+        model.message.getAndUpdate { null }?.let(onMessage)
+        then()
+    }
+    val openProject: (String) -> Unit = { id -> leave { onOpenProject(id) } }
+
+    fun use(choices: List<Choice>) = if (purpose.createsProject) model.decide(choices, openProject) else onPicked(choices.map { Picked(it.uri) })
 
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
-            val picks = uris.take(if (purpose.multiple) ImportViewModel.MAX_FILES else 1).map(::Picked)
-            if (purpose.createsProject) model.create(modeFor(purpose, context, uris), picks, onOpenProject) else onPicked(picks)
+            val chosen = uris.take(if (purpose.multiple) ImportViewModel.MAX_FILES else 1)
+            if (purpose.createsProject) model.decideFiles(chosen, typesOf(context, chosen), openProject) else onPicked(chosen.map(::Picked))
         }
     }
     LaunchedEffect(incoming) {
         if (incoming.isNotEmpty()) {
-            model.create(modeFor(purpose, context, incoming), incoming.map(::Picked), onOpenProject)
+            model.decideFiles(incoming, typesOf(context, incoming), openProject)
             onIncomingHandled()
         }
     }
@@ -256,31 +269,53 @@ fun ImportScreen(
             }
         }
 
-        work?.let { ProgressOverlay(it.title, it.progress, Modifier.fillMaxSize(), onCancel = model::cancelWork) }
+        work?.let { ProgressOverlay(it.title, it.progress, Modifier.fillMaxSize(), onCancel = model::cancelWork, detail = it.detail) }
     }
 
-    toDecide?.let { picks ->
-        Sheet({ model.toDecide.value = null }, "¿Qué quieres crear?") {
-            ActionRow(
-                Icons.Rounded.Image, "Sticker estático", { model.create(ProjectMode.STATIC, picks, onOpenProject) },
-                detail = if (picks.size == 1) "Una imagen fija, sin sonido" else "Una composición fija con las ${picks.size} imágenes",
-            )
-            ActionRow(
-                Icons.Rounded.AutoAwesomeMotion, "Sticker animado y multimedia", { model.create(ProjectMode.ANIMATED, picks, onOpenProject) },
-                detail = if (picks.size == 1) "Con movimiento, texto animado o sonido" else "Una animación con las ${picks.size} imágenes, y sonido si quieres",
-            )
+    toDecide?.let { decision ->
+        val picks = decision.picks
+        val gifs = decision.gifs > 0
+        val title = when {
+            gifs && picks.size == 1 -> "¿Cómo lo convertimos en sticker?"
+            gifs -> "¿Qué hacemos con los ${picks.size} archivos?"
+            ImportViewModel.Outcome.ANIMATED in decision.outcomes -> "¿Qué quieres crear?"
+            else -> "¿Qué hacemos con las ${picks.size} imágenes?"
+        }
+        Sheet({ model.toDecide.value = null }, title) {
+            for (outcome in decision.outcomes) when (outcome) {
+                ImportViewModel.Outcome.EACH -> ActionRow(
+                    if (picks.size == 1) Icons.Rounded.Gif else Icons.Rounded.GridView,
+                    if (picks.size == 1) "Convertirlo tal cual" else if (gifs) "Un sticker por archivo" else "Un sticker por imagen",
+                    { model.createEach(picks) { made -> leave { onStickers(made) } } },
+                    detail = when {
+                        picks.size == 1 -> "Entero, sin recortar ni añadir nada"
+                        gifs -> "Crea ${picks.size} stickers. Los GIF, enteros y tal como son."
+                        else -> "Crea ${picks.size} stickers${if (packId != null) " en este paquete" else ""}. Después puedes editar cada uno."
+                    },
+                )
+
+                ImportViewModel.Outcome.STILL -> ActionRow(
+                    Icons.Rounded.Image, if (picks.size > 1) "Juntarlas en un solo sticker" else "Sticker estático", { model.create(ProjectMode.STATIC, picks, openProject) },
+                    detail = if (picks.size == 1) "Una imagen fija, sin sonido" else "Abre el estudio con las ${picks.size} imágenes para colocarlas",
+                )
+
+                ImportViewModel.Outcome.ANIMATED -> ActionRow(
+                    if (gifs && picks.size == 1) Icons.Rounded.Edit else Icons.Rounded.AutoAwesomeMotion,
+                    if (!gifs) "Sticker animado y multimedia" else if (picks.size == 1) "Editarlo en el estudio" else "Juntarlos en un solo sticker animado",
+                    { model.create(ProjectMode.ANIMATED, picks, openProject) },
+                    detail = when {
+                        gifs && picks.size == 1 -> "Para elegir una parte, quitar el fondo o añadir texto y sonido"
+                        gifs -> "Abre el estudio con los ${picks.size}, uno detrás de otro"
+                        picks.size == 1 -> "Con movimiento, texto animado o sonido"
+                        else -> "Una animación con las ${picks.size} imágenes, y sonido si quieres"
+                    },
+                )
+            }
         }
     }
 }
 
-private fun modeFor(purpose: ImportPurpose, context: Context, uris: List<Uri>): ProjectMode = when (purpose) {
-    ImportPurpose.STATIC -> ProjectMode.STATIC
-    ImportPurpose.ANIMATED -> ProjectMode.ANIMATED
-    else -> {
-        val still = uris.all { uri -> context.contentResolver.getType(uri).orEmpty().let { it.startsWith("image/") && it != "image/gif" && it != "image/webp" } }
-        if (still) ProjectMode.STATIC else ProjectMode.ANIMATED
-    }
-}
+private fun typesOf(context: Context, uris: List<Uri>) = uris.map { context.contentResolver.getType(it).orEmpty() }
 
 private fun mimeTypes(purpose: ImportPurpose): Array<String> = when (purpose) {
     ImportPurpose.ANY, ImportPurpose.ANIMATED -> arrayOf("image/*", "video/*", "audio/*")

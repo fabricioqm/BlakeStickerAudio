@@ -121,22 +121,18 @@ Hace falta Android Studio con el SDK 37 y Java 17 o superior.
 ./gradlew :app:assembleRelease -Pemulator  # versión optimizada que también arranca en un emulador x86_64
 ```
 
-Estas APK se firman con la clave de depuración del equipo que compila, y sirven para probar. No se pueden instalar encima
-de las publicadas, que tienen su propia clave.
+Estas APK sirven para probar. La que se instala encima de una versión anterior la genera `firmar.cmd`.
 
 ### Publicar una actualización
 
 1. Sube el número en [version.properties](version.properties), por ejemplo de `0.1.0` a `0.1.1`.
-2. Ejecuta `.\firmar.cmd` en Windows. Compila, firma y deja la APK en `dist`, con esa versión en el nombre. La
-   contraseña sale del valor `code` de `password.json`, en la carpeta de la clave; si no está, la pide.
+2. Ejecuta `.\firmar.cmd` en Windows. Compila, firma y deja la APK en `dist`, con esa versión en el nombre.
 3. Publica la APK en Releases, con una etiqueta igual a la versión: `v0.1.1`.
 
-La clave (`blakestickeraudio.jks`) y su historial (`blakestickeraudio.lineage`) están en la carpeta
-`BlakeStickerAudio-clave`, junto a la del proyecto y fuera de él: nunca se suben. **Sin la clave o sin su contraseña no se
-puede publicar ninguna actualización más**, así que guarda una copia en otro sitio. El historial permite actualizar desde
-la 0.1.0 y la 0.2.0, que se firmaron con otra clave.
+La firma es la que Android Studio crea en cada PC, en `C:\Users\TU_USUARIO\.android\debug.keystore`. Si se cambia de PC o
+se formatea, hay que copiar antes ese archivo y ponerlo en el mismo lugar de la nueva.
 
-Android solo acepta la actualización si la versión no es menor que la instalada y está firmada con la misma clave. Si
+Android solo acepta la actualización si la versión no es menor que la instalada y lleva la misma firma. Si
 cambia la base de datos (`AppDatabase`), hay que subir su versión y añadir una migración para no perder datos.
 
 ## Seguridad

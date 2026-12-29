@@ -62,7 +62,7 @@ abstract class VerifyOfflineTask : DefaultTask() {
 
 androidComponents {
     onVariants { variant ->
-        // The one to publish has no suffix: firmar.cmd makes it from this one, with a key that is not in the project.
+        // The one to publish has no suffix: firmar.cmd makes it from this one.
         val suffix = (if (variant.buildType == "release") "-prueba" else "-${variant.name}") + (if (forEmulator) "-emulador" else "")
         variant.outputs.forEach { it.outputFileName.set("BlakeStickerAudio-$appVersion$suffix.apk") }
 

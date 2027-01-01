@@ -200,6 +200,11 @@ fun Throwable.readable(default: String): String {
 /** Rates to choose from, with the one in use: that of a GIF can be any. */
 fun frameRates(current: Int): List<Int> = (listOf(8, 10, 12, 15, 20, 24, 30) + current).distinct().sorted()
 
+/** What to give up when an animation takes more than WhatsApp admits. The same words wherever it can be chosen. */
+const val SMOOTH_TITLE = "Priorizar la fluidez"
+const val SMOOTH_ON = "Si pesa de más, baja la calidad de la imagen y conserva los fotogramas"
+const val SMOOTH_OFF = "Si pesa de más, quita fotogramas para que la imagen se vea nítida"
+
 /** What is happening while an animation is fitted to the size that WhatsApp admits. */
 fun fittingText(attempt: Int): String =
     if (attempt <= 1) "Buscando la mejor calidad que admite WhatsApp" else "Intento $attempt: todavía pesa más de lo que admite WhatsApp"

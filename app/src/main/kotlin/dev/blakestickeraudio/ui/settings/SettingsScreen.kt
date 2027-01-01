@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,6 +56,9 @@ import dev.blakestickeraudio.design.ValueSlider
 import dev.blakestickeraudio.graph
 import dev.blakestickeraudio.model.PreviewBackground
 import dev.blakestickeraudio.model.WhatsAppRules
+import dev.blakestickeraudio.ui.SMOOTH_OFF
+import dev.blakestickeraudio.ui.SMOOTH_ON
+import dev.blakestickeraudio.ui.SMOOTH_TITLE
 import dev.blakestickeraudio.ui.SaveCopy
 import dev.blakestickeraudio.ui.fileSize
 import dev.blakestickeraudio.ui.friendlyDate
@@ -82,6 +86,8 @@ fun SettingsScreen(onMessage: (String) -> Unit, onSaveCopy: (Uri) -> Unit, onRec
     var projectBytes by remember { mutableLongStateOf(0) }
     var stickerBytes by remember { mutableLongStateOf(0) }
     var cacheBytes by remember { mutableLongStateOf(0) }
+    var copyBytes by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(settings.copyId) { copyBytes = graph.automaticCopy.size() }
     LaunchedEffect(refresh) {
         projectBytes = graph.projects.storageBytes()
         stickerBytes = graph.library.storageBytes()
@@ -115,6 +121,7 @@ fun SettingsScreen(onMessage: (String) -> Unit, onSaveCopy: (Uri) -> Unit, onRec
             SectionTitle("Exportación")
             Group {
                 SavedSlider("Calidad de los stickers", settings.quality.toFloat(), 20f..100f, " %") { value -> change { it.copy(quality = value.toInt()) } }
+                SwitchRow(SMOOTH_TITLE, settings.smooth, { on -> change { it.copy(smooth = on) } }, detail = if (settings.smooth) SMOOTH_ON else SMOOTH_OFF)
                 SwitchRow(
                     "Incluir el sonido en WhatsApp", settings.includeSound, { on -> change { it.copy(includeSound = on) } },
                     detail = "Hasta 10 s por sticker. Necesita WhatsApp ${WhatsAppRules.SOUND_MIN_VERSION} o superior.",
@@ -148,13 +155,21 @@ fun SettingsScreen(onMessage: (String) -> Unit, onSaveCopy: (Uri) -> Unit, onRec
 
             SectionTitle("Copia de seguridad")
             Group {
-                ActionRow(Icons.Rounded.Save, "Guardar una copia de todo", {
+                SwitchRow(
+                    "Copia automática", settings.automaticCopy, { on -> change { it.copy(automaticCopy = on) } },
+                    detail = "Al salir de la app guarda stickers, sonidos, paquetes y proyectos en Descargas/BlakeStickerAudio. Sigue ahí aunque desinstales la app.",
+                )
+                if (settings.automaticCopy) {
+                    Fact("Última", if (settings.lastCopy > 0 && copyBytes != null) "${friendlyDate(settings.lastCopy)} · ${fileSize(copyBytes!!)}" else "Todavía ninguna")
+                    if (settings.copyProblem) Hint("No hay espacio en el teléfono para la copia nueva. Se conserva la anterior.", icon = Icons.Rounded.Warning, color = Studio.Graphics)
+                }
+                ActionRow(Icons.Rounded.Save, "Guardar una copia ahora", {
                     scope.launch {
                         if (graph.backup.isEmpty()) onMessage("Todavía no hay nada que guardar") else place.launch("BlakeStickerAudio ${LocalDate.now()}.${Backup.EXTENSION}")
                     }
-                }, detail = "Última copia: ${if (settings.lastBackup > 0) friendlyDate(settings.lastBackup).replaceFirstChar { it.lowercase() } else "ninguna"}. Stickers, paquetes y proyectos en un archivo.")
+                }, detail = "Donde tú elijas: en Drive, en tu computadora… Última: ${if (settings.lastBackup > 0) friendlyDate(settings.lastBackup).replaceFirstChar { it.lowercase() } else "ninguna"}.")
                 ActionRow(Icons.Rounded.SettingsBackupRestore, "Recuperar mis stickers", onRecover, detail = "Desde una copia o desde WhatsApp")
-                Hint("Al desinstalar la app, Android borra lo que hay dentro. Guarda la copia fuera: en Descargas, en Drive o en tu computadora. Para actualizar no hace falta desinstalar.")
+                Hint("Para actualizar no hace falta desinstalar: la versión nueva se instala encima y todo sigue en su sitio. Si la desinstalas, al volver a instalarla toca «Recuperar mis stickers». Los paquetes vuelven siendo los mismos para WhatsApp.")
             }
 
             SectionTitle("Límites de WhatsApp")

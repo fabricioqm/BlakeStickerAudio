@@ -3,6 +3,7 @@ package dev.blakestickeraudio.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,10 +14,12 @@ import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.blakestickeraudio.data.AutomaticCopy
 import dev.blakestickeraudio.design.ActionRow
 import dev.blakestickeraudio.design.Hint
 import dev.blakestickeraudio.design.Sheet
 import dev.blakestickeraudio.graph
+import java.io.File
 
 /** The ways to get back what was lost with another installation of the app. */
 @Composable
@@ -36,7 +39,7 @@ fun RecoverSheet(onDismiss: () -> Unit, onCopy: (Uri) -> Unit, onWhatsApp: (List
     Sheet(onDismiss, "Recuperar mis stickers") {
         ActionRow(
             Icons.Rounded.SettingsBackupRestore, "Desde una copia de seguridad", { copy.launch(arrayOf("*/*")) },
-            detail = "Vuelve todo: stickers, sonidos, paquetes y proyectos. Lo que ya tienes no se toca.",
+            detail = "Vuelve todo: stickers, sonidos, paquetes y proyectos. La automática está en Descargas/BlakeStickerAudio. Lo que ya tienes no se toca.",
         )
         ActionRow(
             Icons.AutoMirrored.Rounded.Chat, "Desde WhatsApp", { stickers.launch(arrayOf("image/webp")) },
@@ -64,7 +67,11 @@ class SaveCopy : ActivityResultContracts.CreateDocument("application/octet-strea
 }
 
 private class OpenCopy : ActivityResultContracts.OpenDocument() {
-    override fun createIntent(context: Context, input: Array<String>) = super.createIntent(context, input).startingIn("Download")
+    override fun createIntent(context: Context, input: Array<String>): Intent {
+        // Where the automatic copies are, if there has been any. Without that folder, Android would open the last one used.
+        val automatic = @Suppress("DEPRECATION") File(Environment.getExternalStorageDirectory(), AutomaticCopy.FOLDER).isDirectory
+        return super.createIntent(context, input).startingIn(if (automatic) AutomaticCopy.FOLDER else Environment.DIRECTORY_DOWNLOADS)
+    }
 }
 
 private fun Intent.startingIn(folder: String): Intent =

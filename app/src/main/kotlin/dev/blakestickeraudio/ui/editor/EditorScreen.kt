@@ -113,6 +113,7 @@ import dev.blakestickeraudio.model.SourceKind
 import dev.blakestickeraudio.model.TextLayer
 import dev.blakestickeraudio.model.Transform
 import dev.blakestickeraudio.model.clipOf
+import dev.blakestickeraudio.ui.LeaveSheet
 import dev.blakestickeraudio.ui.graphViewModel
 import dev.blakestickeraudio.ui.importer.ImportPurpose
 import dev.blakestickeraudio.ui.importer.Picked
@@ -128,6 +129,7 @@ fun EditorScreen(
     val project = model.project
     var exporting by rememberSaveable { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var choosingSound by remember { mutableStateOf(false) }
     val drawing = remember(model.panel == EditorPanel.DRAW) { if (model.panel == EditorPanel.DRAW) DrawingState() else null }
@@ -160,18 +162,20 @@ fun EditorScreen(
             model.returned()
         }
     }
-    val leave = {
+    fun leave(how: (then: () -> Unit) -> Unit) {
+        asking = false
         if (!leaving) {
             leaving = true
-            model.leave(onBack)
+            how(onBack)
         }
     }
+    val close = { if (model.mustAsk) asking = true else leave(model::leave) }
     BackHandler(model.fullEditor == null) {
         when {
             model.recordingSince != null -> model.stopRecording(keep = false)
             model.panel != null -> model.panel = null
             model.selectedId != null -> model.select(null)
-            else -> leave()
+            else -> close()
         }
     }
 
@@ -179,7 +183,7 @@ fun EditorScreen(
         if (project != null) {
             Column(Modifier.fillMaxSize().imePadding()) {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().height(58.dp).padding(start = 6.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RoundAction(Icons.AutoMirrored.Rounded.ArrowBack, "Guardar y salir", leave)
+                    RoundAction(Icons.AutoMirrored.Rounded.ArrowBack, if (model.mustAsk) "Salir" else "Guardar y salir", close)
                     Text(
                         project.name, Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable { renaming = true }.padding(horizontal = 6.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -223,6 +227,7 @@ fun EditorScreen(
         model.busy?.let { ProgressOverlay(it.title, it.progress, Modifier.fillMaxSize(), it.cancel) }
     }
 
+    if (asking) LeaveSheet({ asking = false }, { leave(model::discard) }, { leave(model::leave) })
     if (renaming && project != null) {
         TextDialog("Nombre del proyecto", project.name, "Guardar", { renaming = false }, { name ->
             model.edit { it.copy(name = name.trim()) }

@@ -63,6 +63,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Writes the automatic copy when the user leaves the app. Only Android can start it. -->
+        <service
+            android:name=".CopyService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- ONNX Runtime would start sending usage data here. Without network it could not, but it does not even start. -->
         <provider
             android:name="ai.onnxruntime.TelemetryInitializer"

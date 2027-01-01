@@ -9,7 +9,7 @@ teléfono: la app no pide permiso de Internet, y la compilación falla si alguna
 | --- | --- |
 | **Biblioteca** | Stickers y paquetes: buscar, filtrar por tipo, seleccionar varios, duplicar, editar, cambiar nombre, emojis y portada, exportar e importar paquetes (`.bsapack`) y añadirlos a WhatsApp. |
 | **Estudio** | Dos modos: sticker estático, y sticker animado o multimedia. |
-| **Proyectos** | Se guardan solos, con sus originales. Se pueden duplicar, renombrar, exportar e importar (`.bsaproj`). |
+| **Proyectos** | Lo que se puede seguir editando, con sus originales. Se pueden duplicar, renombrar, exportar e importar (`.bsaproj`). |
 | **Importar** | Galería por fechas, archivos del teléfono y contenido compartido desde otras apps. |
 | **Ajustes** | Valores para proyectos nuevos, exportación, galería, almacenamiento, límites de WhatsApp y licencias. |
 
@@ -29,6 +29,13 @@ máximo de WhatsApp, se usan los primeros 10 y la app lo avisa.
 Cada fotograma se guarda entero. El formato permite guardar solo el trozo que cambia, pero al mostrar el sticker en pequeño
 cada trozo se coloca con su propio redondeo y el dibujo salta un píxel: así vibraban los creados con versiones anteriores a
 la 0.6.0. Para arreglar uno, basta con volver a exportarlo.
+
+### Stickers sin terminar
+
+Al salir del estudio sin haber creado el sticker, la app pregunta qué hacer: **Descartar**, que no deja nada guardado,
+**Guardar sin terminar**, que lo deja en Proyectos, o **Seguir editando**. Si la app se cierra a mitad, pregunta al volver a
+abrirla, así que nada se pierde ni se acumula. En **Proyectos**, los que no tienen sticker llevan la etiqueta «Sin terminar»
+y se pueden eliminar todos juntos.
 
 ## Elegir la parte de un video
 
@@ -86,6 +93,19 @@ La app usa únicamente lo que WhatsApp permite a las apps de stickers (<https://
 - Para que el sonido se oiga en cualquier app está la exportación **Video con sonido** (MP4). Se envía como video, no
   como sticker, y no tiene transparencia.
 
+### Nitidez o fluidez
+
+Un sticker animado tiene que caber en 500 KB. Cuando pesa de más, hay que ceder en algo, y eso lo decide **Priorizar la
+fluidez**:
+
+- **Apagado** (como siempre): la imagen se mantiene nítida y se quitan fotogramas.
+- **Encendido**: se conservan los fotogramas y baja la calidad de la imagen. El contorno transparente también se guarda más
+  simple, porque en un sticker recortado ocupa buena parte del archivo.
+
+Está en la pantalla de exportar, al convertir un GIF tal cual y en **Ajustes**, para que quede elegido siempre. El resultado
+muestra cuántos fotogramas quedaron y tiene un botón para probar del otro modo. Si ya cabía, los dos dan lo mismo. En
+animaciones largas puede hacer falta quitar fotogramas también con la fluidez encendida: acortarlas es lo que más ayuda.
+
 ### Actualizar un paquete que ya está en WhatsApp
 
 WhatsApp guarda su propia copia de cada paquete. Al añadir, quitar o editar stickers, la pantalla del paquete avisa de que
@@ -101,15 +121,22 @@ hace falta desinstalar la anterior.
 
 ## Copia de seguridad y recuperación
 
-Al desinstalar una app, Android borra lo que hay dentro. Hay tres formas de no perder los stickers:
+Actualizar no borra nada: la versión nueva se instala encima. Al desinstalar una app, en cambio, Android borra lo que hay
+dentro. Hay cuatro formas de no perder los stickers:
 
+- **Copia automática**: al salir de la app, si algo cambió, guarda todo en `Descargas/BlakeStickerAudio`, en un archivo
+  (`.bsacopia`) que sigue ahí aunque se desinstale. Solo queda la última. Se puede apagar en **Ajustes**. Está en el mismo
+  teléfono: si se pierde o se formatea, se pierde con él.
 - **Conservar los datos**: al desinstalar, Android pregunta si se quieren conservar los datos de la app. Si se marca, todo
   sigue ahí al volver a instalarla. Algunos fabricantes no muestran esa opción.
-- **Copia de seguridad**: en **Ajustes**, **Guardar una copia de todo** escribe un solo archivo (`.bsacopia`) con stickers,
-  sonidos, paquetes y proyectos donde se elija. **Recuperar mis stickers** lo restaura: añade lo que falta y no toca lo que
-  ya está. Los paquetes conservan su identificador, así que son los mismos para WhatsApp.
+- **Copia donde se elija**: en **Ajustes**, **Guardar una copia ahora** escribe el mismo archivo en Drive, en una computadora
+  o en otra carpeta.
 - **Desde WhatsApp**: sin copia, **Recuperar mis stickers** abre la carpeta donde WhatsApp guarda los stickers de los chats
   y convierte los que se elijan. Solo vuelve la imagen, sin su sonido ni su proyecto.
+
+Las copias llevan stickers, sonidos, paquetes y proyectos. **Recuperar mis stickers** las restaura: añade lo que falta y no
+toca lo que ya está. Los paquetes conservan su identificador, así que son los mismos para WhatsApp y se pueden seguir
+actualizando.
 
 ## Compilar
 

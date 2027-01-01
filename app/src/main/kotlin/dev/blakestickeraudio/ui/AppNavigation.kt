@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +70,7 @@ import androidx.navigation.navArgument
 import dev.blakestickeraudio.Incoming
 import dev.blakestickeraudio.data.AppSettings
 import dev.blakestickeraudio.data.Backup
+import dev.blakestickeraudio.data.ProjectSummary
 import dev.blakestickeraudio.design.ConfirmDialog
 import dev.blakestickeraudio.design.ProgressOverlay
 import dev.blakestickeraudio.design.Studio
@@ -122,6 +124,9 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
     /** Stickers just made from several pictures: the library shows them selected, ready to go into a pack. */
     var created by remember { mutableStateOf<List<String>>(emptyList()) }
     var received by remember { mutableStateOf<Uri?>(null) }
+    var halfway by remember { mutableStateOf<List<ProjectSummary>>(emptyList()) }
+    // When Android brings the app back as it was, the editor is still open.
+    var started by rememberSaveable { mutableStateOf(false) }
 
     val message: (String) -> Unit = { text ->
         scope.launch {
@@ -200,6 +205,11 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
             }
             incoming.value = null
         }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!started) halfway = graph.projects.leftHalfway()
+        started = true
     }
 
     Box(Modifier.fillMaxSize().background(Studio.Background)) {
@@ -285,6 +295,14 @@ fun AppNavigation(incoming: MutableStateFlow<Incoming?>) {
         }
         SnackbarHost(snackbar, place) {
             Snackbar(it, shape = MaterialTheme.shapes.medium, containerColor = Studio.SurfaceHighest, contentColor = Studio.Text)
+        }
+        if (halfway.isNotEmpty()) {
+            fun settle(then: suspend (String) -> Unit) {
+                val ids = halfway.map { it.id }
+                halfway = emptyList()
+                graph.scope.launch { ids.forEach { then(it) } }
+            }
+            LeftHalfwaySheet(halfway, { halfway = emptyList() }, { halfway = emptyList(); openEditor(it.id) }, { settle(graph.projects::delete) }, { settle(graph.projects::decided) })
         }
         if (recovering) RecoverSheet({ recovering = false }, importDocument, recoverStickers)
         task?.let { ProgressOverlay(it.title, it.progress, Modifier.fillMaxSize(), onCancel = { it.job.cancel() }, detail = it.detail) }

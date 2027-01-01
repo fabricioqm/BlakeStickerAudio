@@ -97,8 +97,12 @@ import dev.blakestickeraudio.design.RoundAction
 import dev.blakestickeraudio.design.Sheet
 import dev.blakestickeraudio.design.SoftButton
 import dev.blakestickeraudio.design.Studio
+import dev.blakestickeraudio.design.SwitchRow
 import dev.blakestickeraudio.design.TopBar
 import dev.blakestickeraudio.model.ProjectMode
+import dev.blakestickeraudio.ui.SMOOTH_OFF
+import dev.blakestickeraudio.ui.SMOOTH_ON
+import dev.blakestickeraudio.ui.SMOOTH_TITLE
 import dev.blakestickeraudio.ui.Spanish
 import dev.blakestickeraudio.ui.count
 import dev.blakestickeraudio.ui.friendlyDate
@@ -281,12 +285,15 @@ fun ImportScreen(
             ImportViewModel.Outcome.ANIMATED in decision.outcomes -> "¿Qué quieres crear?"
             else -> "¿Qué hacemos con las ${picks.size} imágenes?"
         }
+        val preferred by model.smooth.collectAsStateWithLifecycle(false)
+        var changed by remember(decision) { mutableStateOf<Boolean?>(null) }
+        val smooth = changed ?: preferred
         Sheet({ model.toDecide.value = null }, title) {
             for (outcome in decision.outcomes) when (outcome) {
                 ImportViewModel.Outcome.EACH -> ActionRow(
                     if (picks.size == 1) Icons.Rounded.Gif else Icons.Rounded.GridView,
                     if (picks.size == 1) "Convertirlo tal cual" else if (gifs) "Un sticker por archivo" else "Un sticker por imagen",
-                    { model.createEach(picks) { made -> leave { onStickers(made) } } },
+                    { model.createEach(picks, smooth) { made -> leave { onStickers(made) } } },
                     detail = when {
                         picks.size == 1 -> "Entero, sin recortar ni añadir nada"
                         gifs -> "Crea ${picks.size} stickers. Los GIF, enteros y tal como son."
@@ -311,6 +318,7 @@ fun ImportScreen(
                     },
                 )
             }
+            if (gifs) SwitchRow(SMOOTH_TITLE, smooth, { changed = it }, Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp), detail = if (smooth) SMOOTH_ON else SMOOTH_OFF)
         }
     }
 }

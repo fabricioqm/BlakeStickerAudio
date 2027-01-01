@@ -270,6 +270,51 @@ class EngineTest {
         assertEquals(4_800.0, assertNotNull(Webp.parse(sticker.webp)).durationMs.toDouble(), 200.0)
     }
 
+    /** A cut-out subject that moves: its outline alone takes a good part of each frame, and does not depend on the quality. */
+    private fun dancer(seconds: Int, fps: Int): StickerProject {
+        val frames = (0 until seconds * fps).map { n ->
+            png("d$n.png", 512, 512) { canvas ->
+                val random = java.util.Random(5)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                canvas.rotate(12 * sin(n * 2 * PI / (seconds * fps)).toFloat(), 256f, 480f)
+                canvas.translate(0f, (n % 9).toFloat())
+                for (i in 0 until 70) canvas.drawCircle(120f + random.nextInt(270), 60f + random.nextInt(390), 18f + random.nextInt(26), paint.apply { color = random.nextInt() or (0xFF shl 24) })
+                for (i in 0 until 50) canvas.drawLine(130f + random.nextInt(250), 70f + random.nextInt(370), 130f + random.nextInt(250), 70f + random.nextInt(370), paint.apply { color = random.nextInt() or (0xFF shl 24); strokeWidth = 2f })
+            }
+        }
+        val each = 1_000_000L / fps
+        return slides(withSound = false).copy(sources = frames, fps = fps, clips = frames.map { VisualClip(id = it.id, sourceId = it.id, windowOutUs = each, outUs = each) })
+    }
+
+    @Test fun framesAreKeptWhenTheyComeFirst() = runBlocking {
+        val project = dancer(seconds = 3, fps = 15)
+        val sharp = exporter.animatedSticker(project, ExportSettings()) {}
+        val smooth = exporter.animatedSticker(project, ExportSettings(smooth = true)) {}
+        fun StickerFile.described() = "$fps fps, $frameCount frames, quality $quality, ${webp.size / 1024} KB"
+        Log.i("EngineTest", "sharp: ${sharp.described()}; smooth: ${smooth.described()}")
+        assertTrue(sharp.fits && smooth.fits)
+        assertTrue(sharp.fps < 15 && sharp.quality >= 30, "without frames to give up there is nothing to compare: ${sharp.described()}")
+        assertEquals(45, smooth.frameCount, smooth.described())
+        assertEquals(15, smooth.fps)
+        assertEquals(sharp.durationMs.toDouble(), smooth.durationMs.toDouble(), 5.0)
+        val info = assertNotNull(Webp.parse(smooth.webp))
+        assertTrue(info.hasAlpha && info.frames.all { it.width == 512 && it.height == 512 })
+
+        // It is still the same picture, in its place and as transparent.
+        fun first(file: StickerFile) = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(file.webp))) { decoder, _, _ -> decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE }
+        val (a, b) = first(sharp) to first(smooth)
+        var apart = 0L
+        for (y in 0 until 512 step 3) for (x in 0 until 512 step 3) apart += abs(Color.alpha(a.getPixel(x, y)) - Color.alpha(b.getPixel(x, y)))
+        assertTrue(apart / (171.0 * 171) < 3, "the outline has moved: ${apart / (171.0 * 171)}")
+    }
+
+    @Test fun whatAlreadyFitsIsTheSameEitherWay() = runBlocking {
+        val project = dancer(seconds = 1, fps = 8)
+        val sharp = exporter.animatedSticker(project, ExportSettings()) {}
+        assertTrue(sharp.fits && sharp.fps == 8)
+        assertTrue(sharp.webp.contentEquals(exporter.animatedSticker(project, ExportSettings(smooth = true)) {}.webp))
+    }
+
     @Test fun staticStickerKeepsTransparencyAndBorder() = runBlocking {
         val circle = png("circle.png", 800, 800) {
             it.drawCircle(400f, 400f, 200f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLUE })

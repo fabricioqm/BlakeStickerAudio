@@ -115,7 +115,7 @@ class PackStickersTest {
         assertEquals(listOf(Outcome.EACH, Outcome.STILL), decision.outcomes)
 
         var made: List<String>? = null
-        instrumentation.runOnMainSync { model.createEach(decision.picks) { made = it } }
+        instrumentation.runOnMainSync { model.createEach(decision.picks, smooth = false) { made = it } }
         waitUntil { made != null }
         stickers += made!!
         assertTrue("3 stickers creados en «Colores»" in model.message.value!! && "1 archivo no se pudo" in model.message.value!!, model.message.value)
@@ -141,7 +141,7 @@ class PackStickersTest {
         val before = counts()
         val model = importer(ImportPurpose.ANY)
         val picks = List(12) { Picked(Uri.fromFile(picture(Color.rgb(20 * it, 0, 90)))) }
-        instrumentation.runOnMainSync { model.createEach(picks) { error("It was cancelled") } }
+        instrumentation.runOnMainSync { model.createEach(picks, smooth = false) { error("It was cancelled") } }
         waitUntil { (model.work.value?.progress ?: 0f) > 0.2f }
         assertTrue(counts().first > before.first)
         instrumentation.runOnMainSync { model.cancelWork() }
@@ -217,7 +217,7 @@ class PackStickersTest {
         val seen = ArrayList<Float>()
         var made: List<String>? = null
         val watch = Thread { while (made == null) { model.work.value?.progress?.let { seen += it }; Thread.sleep(3) } }.apply { start() }
-        instrumentation.runOnMainSync { model.createEach(picks) { made = it } }
+        instrumentation.runOnMainSync { model.createEach(picks, smooth = false) { made = it } }
         waitUntil { made != null }
         watch.join()
         stickers += made!!

@@ -26,6 +26,7 @@ import dev.blakestickeraudio.model.printable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -75,7 +76,7 @@ class ProjectRepository(
             outline = OutlineSpec(enabled = defaults.outline, width = defaults.outlineWidth),
             export = ExportSettings(
                 quality = defaults.quality, includeSound = defaults.includeSound, normalizeSound = defaults.normalizeSound,
-                videoSize = defaults.videoSize,
+                smooth = defaults.smooth, videoSize = defaults.videoSize,
             ),
             editor = EditorState(previewBackground = defaults.previewBackground),
         )
@@ -188,9 +189,33 @@ class ProjectRepository(
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
-        dao.delete(id)
-        folder(id).deleteRecursively()
+        // Not while it is being saved: half of it would come back.
+        writing.withLock {
+            dao.delete(id)
+            folder(id).deleteRecursively()
+        }
         File(work, id).deleteRecursively()
+        decided(id)
+    }
+
+    /** A project just started: until the user says what to do with it, it is not one more of theirs. */
+    suspend fun started(id: String) = settings.update { it.copy(undecided = it.undecided + id) }
+
+    /** It became a sticker, or the user wants to keep it as it is. */
+    suspend fun decided(id: String) { if (isUndecided(id)) settings.update { it.copy(undecided = it.undecided - id) } }
+
+    suspend fun isUndecided(id: String) = id in settings.current().undecided
+
+    /** Those left halfway when Android closed the app, or the user did, with the editor open. */
+    suspend fun leftHalfway(): List<ProjectSummary> {
+        val ids = settings.current().undecided
+        if (ids.isEmpty()) return emptyList()
+        val found = projects.first().filter { it.id in ids }
+        val (pending, rest) = found.partition { it.stickerId == null && it.elementCount > 0 }
+        // Without any content there is nothing to ask about.
+        rest.filter { it.stickerId == null }.forEach { delete(it.id) }
+        settings.update { it.copy(undecided = it.undecided intersect pending.map { project -> project.id }.toSet()) }
+        return pending
     }
 
     /** Writes the whole project, originals included, as a single file. */

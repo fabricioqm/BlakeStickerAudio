@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.blakestickeraudio.model.PreviewBackground
 import kotlinx.coroutines.flow.Flow
@@ -29,10 +30,21 @@ data class AppSettings(
     val separateAudio: Boolean = true,
     val includeSound: Boolean = true,
     val normalizeSound: Boolean = true,
+    /** To fit in WhatsApp, give up sharpness rather than frames. */
+    val smooth: Boolean = false,
     val videoSize: Int = 720,
     val galleryColumns: Int = 4,
     /** When the user last kept a safety copy, or 0 if never. */
     val lastBackup: Long = 0,
+    /** Projects just started of which the user has not said yet whether to keep them. */
+    val undecided: Set<String> = emptySet(),
+    /** Keep a safety copy up to date without being asked. See [AutomaticCopy], the only one that writes what follows. */
+    val automaticCopy: Boolean = true,
+    val lastCopy: Long = 0,
+    val copyId: Long = -1,
+    val copyContents: String = "",
+    /** The last one did not fit in the phone. */
+    val copyProblem: Boolean = false,
 )
 
 private val Context.store: DataStore<Preferences> by preferencesDataStore(
@@ -59,6 +71,13 @@ class SettingsRepository(private val context: Context) {
             preferences[VIDEO_SIZE] = new.videoSize
             preferences[COLUMNS] = new.galleryColumns
             preferences[BACKUP] = new.lastBackup
+            preferences[SMOOTH] = new.smooth
+            preferences[UNDECIDED] = new.undecided
+            preferences[COPY] = new.automaticCopy
+            preferences[LAST_COPY] = new.lastCopy
+            preferences[COPY_ID] = new.copyId
+            preferences[COPY_CONTENTS] = new.copyContents
+            preferences[COPY_PROBLEM] = new.copyProblem
         }
     }
 
@@ -77,6 +96,13 @@ class SettingsRepository(private val context: Context) {
             videoSize = p[VIDEO_SIZE] ?: default.videoSize,
             galleryColumns = p[COLUMNS] ?: default.galleryColumns,
             lastBackup = p[BACKUP] ?: default.lastBackup,
+            smooth = p[SMOOTH] ?: default.smooth,
+            undecided = p[UNDECIDED] ?: default.undecided,
+            automaticCopy = p[COPY] ?: default.automaticCopy,
+            lastCopy = p[LAST_COPY] ?: default.lastCopy,
+            copyId = p[COPY_ID] ?: default.copyId,
+            copyContents = p[COPY_CONTENTS] ?: default.copyContents,
+            copyProblem = p[COPY_PROBLEM] ?: default.copyProblem,
         )
     }
 
@@ -93,5 +119,12 @@ class SettingsRepository(private val context: Context) {
         val VIDEO_SIZE = intPreferencesKey("video_size")
         val COLUMNS = intPreferencesKey("gallery_columns")
         val BACKUP = longPreferencesKey("last_backup")
+        val SMOOTH = booleanPreferencesKey("smooth")
+        val UNDECIDED = stringSetPreferencesKey("undecided")
+        val COPY = booleanPreferencesKey("automatic_copy")
+        val LAST_COPY = longPreferencesKey("last_automatic_copy")
+        val COPY_ID = longPreferencesKey("automatic_copy_id")
+        val COPY_CONTENTS = stringPreferencesKey("automatic_copy_contents")
+        val COPY_PROBLEM = booleanPreferencesKey("automatic_copy_problem")
     }
 }

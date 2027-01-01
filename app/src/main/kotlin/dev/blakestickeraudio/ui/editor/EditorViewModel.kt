@@ -118,6 +118,11 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         private set
     var notFound by mutableStateOf(false)
         private set
+
+    /** It was just started, and the user has not said whether to keep it. */
+    var undecided by mutableStateOf(false)
+        private set
+    private var discarded = false
     var panel by mutableStateOf<EditorPanel?>(null)
     var fullEditor by mutableStateOf<FullEditor?>(null)
 
@@ -185,6 +190,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
                 notFound = true
                 return@launch
             }
+            undecided = loaded.stickerId == null && graph.projects.isUndecided(id)
             project = loaded
             playheadUs = loaded.editor.playheadUs.coerceIn(0, Timeline.totalUs(loaded))
             selectedId = loaded.editor.selectedId
@@ -867,7 +873,7 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
 
     // ---- Saving ----------------------------------------------------------------------------------------------------
 
-    private fun snapshot(): StickerProject? = project?.let { it.copy(editor = it.editor.copy(playheadUs = playheadUs, selectedId = selectedId)) }
+    private fun snapshot(): StickerProject? = project?.takeIf { !discarded }?.let { it.copy(editor = it.editor.copy(playheadUs = playheadUs, selectedId = selectedId)) }
 
     private fun saveSoon() {
         saveJob?.cancel()
@@ -907,22 +913,33 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
         val current = project ?: return
         viewModelScope.launch {
             val saved = runCatching { graph.projects.load(id) }.getOrNull() ?: return@launch
+            undecided = undecided && saved.stickerId == null
             project = current.copy(export = saved.export, fps = saved.fps, stickerId = saved.stickerId, packId = saved.packId, name = saved.name)
         }
     }
 
-    /** Leaves the editor. A project without any content is not worth keeping. */
+    /** A project without any content is not worth keeping, nor asking about. */
+    private val isEmpty: Boolean get() = project?.let { it.clips.isEmpty() && it.layers.isEmpty() && it.audio.isEmpty() } == true
+
+    /** Leaving now would leave behind something the user may not want. */
+    val mustAsk: Boolean get() = undecided && !isEmpty
+
+    /** Leaves the editor, keeping the project. */
     fun leave(then: () -> Unit) {
+        if (isEmpty) return discard(then)
         pause()
-        val p = project
-        if (p != null && p.clips.isEmpty() && p.layers.isEmpty() && p.audio.isEmpty()) {
-            saveJob?.cancel()
-            project = null
-            graph.scope.launch { graph.projects.delete(id) }
-            then()
-        } else {
-            saveNow(then)
-        }
+        graph.scope.launch { graph.projects.decided(id) }
+        saveNow(then)
+    }
+
+    /** Leaves the editor without a trace of the project. */
+    fun discard(then: () -> Unit) {
+        pause()
+        saveJob?.cancel()
+        workJob?.cancel()
+        discarded = true
+        graph.scope.launch { graph.projects.delete(id) }
+        then()
     }
 
     override fun onCleared() {
@@ -937,6 +954,8 @@ class EditorViewModel(private val graph: Graph, private val context: Context, va
             assets.close()
             originals.close()
         }
+        // What was being prepared may have been written after the project was deleted.
+        if (discarded) mediaThread.executor.execute { workspace.workDir.deleteRecursively() }
         renderThread.close()
         mediaThread.close()
     }

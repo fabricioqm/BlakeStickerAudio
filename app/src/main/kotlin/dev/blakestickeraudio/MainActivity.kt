@@ -39,6 +39,11 @@ class MainActivity : ComponentActivity() {
         receive(intent)
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) CopyService.schedule(this)
+    }
+
     private fun receive(intent: Intent) {
         // Reading what another app put in the intent can fail: it may not even be what it says.
         val uris = runCatching {

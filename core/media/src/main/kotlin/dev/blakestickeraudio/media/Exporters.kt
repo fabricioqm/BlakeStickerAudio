@@ -9,6 +9,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import dev.blakestickeraudio.codec.LightEdges
 import dev.blakestickeraudio.codec.OggOpus
 import dev.blakestickeraudio.codec.Pcm
 import dev.blakestickeraudio.codec.Webp
@@ -81,7 +82,7 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
 
     /**
      * Animated sticker: one animation cycle, 10 seconds at most. With automatic fitting on, it first lowers the quality
-     * and only then the frame rate.
+     * and only then the frame rate. [ExportSettings.smooth] decides how far the quality can go down before that.
      *
      * @param onAttempt called with 1, 2, 3… each time it tries other settings to fit in WhatsApp
      * @param onProgress from 0 to 1, or [SteadyProgress.UNKNOWN] during those attempts
@@ -128,13 +129,21 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
             onProgress(SteadyProgress.UNKNOWN)
         }
         if (settings.autoFit) {
-            val slower = LOWER_RATES.filter { it < fps }.iterator()
+            val slower = (if (settings.smooth) SMOOTH_RATES else LOWER_RATES).filter { it < fps }.iterator()
             while (true) {
                 currentCoroutineContext().ensureActive()
                 tryAgain()
                 val estimated = largestQuality(frames, parts, quality, (limit * 0.95f).toInt())
-                // Below this quality, fewer frames look better than worse ones.
-                if (estimated >= MIN_GOOD_QUALITY || estimated == quality || !slower.hasNext()) {
+                // Below this quality, fewer frames look better than worse ones. Unless it is the frames that matter.
+                if (estimated >= (if (frames.lightEdges) MIN_QUALITY else MIN_GOOD_QUALITY) || estimated == quality) {
+                    quality = estimated
+                    break
+                }
+                if (settings.smooth && !frames.lightEdges) {
+                    frames.lightEdges = true
+                    continue
+                }
+                if (!slower.hasNext()) {
                     quality = estimated
                     break
                 }
@@ -353,6 +362,9 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
 
     /** Uncompressed frames kept in a file instead of memory: 10 seconds take around 150 MB. */
     private class RawFrames(file: File, private val side: Int, count: Int) : AutoCloseable {
+        /** Hand out the frames with an outline that takes less space. */
+        @Volatile var lightEdges = false
+
         private val frameBytes = side * side * 4
         private val access: RandomAccessFile
         private val pixels: IntBuffer
@@ -404,8 +416,12 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
             return parts
         }
 
-        fun bitmap(index: Int): Bitmap =
-            Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(pixels(index)) }
+        fun bitmap(index: Int): Bitmap {
+            val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+            val stored = pixels(index)
+            bitmap.copyPixelsFromBuffer(if (lightEdges) IntBuffer.wrap(IntArray(side * side).also { stored.get(it); LightEdges.apply(it, side) }) else stored)
+            return bitmap
+        }
 
         override fun close() = access.close()
     }
@@ -413,7 +429,13 @@ class ProjectExporter(private val context: Context, private val workspace: Proje
     companion object {
         private const val SAMPLES = 8
         private const val MIN_GOOD_QUALITY = 30
+
+        /** At the size of a chat, a picture in movement still looks clean with this one. */
+        private const val MIN_QUALITY = 4
         private val LOWER_RATES = listOf(15, 12, 10, 8, 6)
+
+        /** Closer to each other: none is given up that could have been kept. */
+        private val SMOOTH_RATES = listOf(24, 20, 18, 15, 13, 12, 11, 10, 9, 8, 7, 6)
 
         /** Pack icon shown in WhatsApp's sticker tray: a small PNG below 50 KB. */
         fun trayIcon(sticker: Bitmap): ByteArray {

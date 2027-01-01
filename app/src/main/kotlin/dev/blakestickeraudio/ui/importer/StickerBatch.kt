@@ -41,8 +41,9 @@ class StickerBatch(private val graph: Graph, private val context: Context) {
      *
      * @param pack where to put them, or null to leave them loose in the library
      * @param finished they already were stickers, of this app or another
+     * @param smooth see [ProjectFactory.create]
      */
-    suspend fun create(picks: List<Picked>, pack: Pack?, finished: Boolean = false, onStep: (Step) -> Unit = {}): Result {
+    suspend fun create(picks: List<Picked>, pack: Pack?, finished: Boolean = false, smooth: Boolean? = null, onStep: (Step) -> Unit = {}): Result {
         val projects = ArrayList<String>()
         val stickers = ArrayList<String>()
         val failures = ArrayList<String>()
@@ -59,7 +60,7 @@ class StickerBatch(private val graph: Graph, private val context: Context) {
                 }
                 report(if (picks.size == 1) SteadyProgress.UNKNOWN else 0f)
                 try {
-                    val project = graph.factory.create(null, listOf(pick), pack, finished).project
+                    val project = graph.factory.create(null, listOf(pick), pack, finished, smooth).project
                     projects += project.id
                     val image = withContext(thread) {
                         val workspace = graph.projects.workspace(project.id)

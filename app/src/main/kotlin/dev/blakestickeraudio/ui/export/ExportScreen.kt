@@ -94,6 +94,9 @@ import dev.blakestickeraudio.model.Timeline
 import dev.blakestickeraudio.model.VideoQuality
 import dev.blakestickeraudio.model.WhatsAppRules
 import dev.blakestickeraudio.ui.rememberFileSaver
+import dev.blakestickeraudio.ui.SMOOTH_OFF
+import dev.blakestickeraudio.ui.SMOOTH_ON
+import dev.blakestickeraudio.ui.SMOOTH_TITLE
 import dev.blakestickeraudio.ui.Sharing
 import dev.blakestickeraudio.ui.editor.ColorRow
 import dev.blakestickeraudio.ui.fileSize
@@ -265,6 +268,7 @@ private fun AnimatedSettings(model: ExportViewModel, project: StickerProject, se
             if (cycle > WhatsAppRules.MAX_ANIMATION_MS * 1000L) Hint("WhatsApp admite hasta 10 s: se usarán los primeros 10. Para elegir otros, recorta o acelera en el editor.", icon = Icons.Rounded.Info, color = Studio.Graphics)
             Text("Fotogramas por segundo", style = MaterialTheme.typography.titleSmall, color = Studio.TextSoft)
             ChoiceRow(frameRates(project.fps), project.fps, { "$it" }, model::changeFps)
+            SwitchRow(SMOOTH_TITLE, settings.smooth, { on -> model.change { it.copy(smooth = on) } }, detail = if (settings.smooth) SMOOTH_ON else SMOOTH_OFF, enabled = settings.autoFit)
         }
         QualitySettings(model, settings, "500 KB")
     }
@@ -339,13 +343,26 @@ private fun StickerResult(model: ExportViewModel, project: StickerProject, resul
                 }
                 Fact("Calidad usada", if (image.quality >= 100) "Sin pérdida" else "${image.quality} %")
             }
+            val smooth = project.export.smooth
+            val fewer = image.animated && image.fps < project.fps
             val notes = buildList {
                 if (image.quality < project.export.quality) add("La calidad bajó de ${project.export.quality} a ${image.quality} % para respetar el límite. Menos duración o fotogramas la mejoran.")
-                if (image.animated && image.fps < project.fps) add("Se usaron ${image.fps} fotogramas por segundo en vez de ${project.fps} para conservar la nitidez.")
+                if (fewer) add(
+                    "Se usaron ${image.fps} fotogramas por segundo en vez de ${project.fps} " +
+                        if (smooth) "porque no caben más, ni con menos calidad. Con menos duración sí cabrían." else "para conservar la nitidez.",
+                )
                 if (result.sound?.wasCut == true) add("El sonido se cortó a los 10 s que admite WhatsApp.")
                 if (result.sound != null) add("La imagen y el sonido son dos archivos: WhatsApp los une al añadir el paquete. En versiones antiguas el sticker se añade sin sonido.")
             }
             notes.forEach { Hint(it, icon = Icons.Rounded.Info, color = Studio.TextSoft) }
+            // The other way of fitting, to compare them without going back to the settings.
+            if (valid && project.export.autoFit && image.animated && (if (smooth) image.quality < SHARP_QUALITY else fewer)) {
+                SoftButton(if (smooth) "Prefiero más nitidez" else "Prefiero más fluidez", {
+                    model.change { it.copy(smooth = !smooth) }
+                    model.discard()
+                    model.generate()
+                }, Modifier.fillMaxWidth(), if (smooth) Icons.Rounded.Image else Icons.Rounded.Animation)
+            }
             if (!valid) {
                 Hint("WhatsApp rechazaría el paquete completo con este archivo. Activa el ajuste automático para corregirlo.", icon = Icons.Rounded.Error, color = Studio.Danger)
                 SoftButton("Ajustar automáticamente", {
@@ -386,6 +403,9 @@ private fun StickerResult(model: ExportViewModel, project: StickerProject, resul
 }
 
 private const val NEW = "+"
+
+/** Without the priority for the frames, the quality never goes below this one while there are frames to give up. */
+private const val SHARP_QUALITY = 30
 
 /** Behaves as in a chat: it moves by itself and its sound plays when touched. */
 @Composable

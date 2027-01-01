@@ -81,6 +81,9 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
     val toDecide = MutableStateFlow<Decision?>(null)
     private var job: Job? = null
 
+    /** What the user has set for new stickers. */
+    val smooth = graph.settings.settings.map { it.smooth }
+
     /** Null while it is being read for the first time. */
     val entries = combine(filter, access, canRead) { filter, _, allowed -> filter to allowed }.flatMapLatest { (filter, allowed) ->
         when {
@@ -160,8 +163,8 @@ class ImportViewModel(private val graph: Graph, private val context: Context, va
     }
 
     /** A finished sticker from each picture or GIF, as it is. */
-    fun createEach(picks: List<Picked>, onCreated: (List<String>) -> Unit) = work(if (picks.size == 1) CONVERTING else "Creando los stickers") { pack ->
-        val made = StickerBatch(graph, context).create(picks, pack) { step ->
+    fun createEach(picks: List<Picked>, smooth: Boolean, onCreated: (List<String>) -> Unit) = work(if (picks.size == 1) CONVERTING else "Creando los stickers") { pack ->
+        val made = StickerBatch(graph, context).create(picks, pack, smooth = smooth) { step ->
             work.value = Work(
                 if (picks.size == 1) CONVERTING else "Creando ${step.index + 1} de ${picks.size}", step.whole,
                 detail = if (step.attempt > 0) fittingText(step.attempt) else null,

@@ -169,7 +169,9 @@ class Backup(private val context: Context, private val library: StickerLibrary, 
                     continue
                 }
                 newPacks += group.id
-                library.restorePack(Pack(group.id, group.name, group.publisher, group.cover, group.createdAt, System.currentTimeMillis(), group.version.coerceIn(1, 1_000_000)), group.stickers)
+                // WhatsApp may have read newer versions than the one of the copy: no one that follows can be taken for one of those.
+                val version = group.version.coerceIn(1, 1_000_000) + VERSIONS_APART
+                library.restorePack(Pack(group.id, group.name, group.publisher, group.cover, group.createdAt, System.currentTimeMillis(), version), group.stickers)
             }
             Summary(newStickers.size, newPacks.size, newProjects.size, already, damaged)
         } catch (e: Throwable) {
@@ -191,6 +193,7 @@ class Backup(private val context: Context, private val library: StickerLibrary, 
         private const val MAX_MANIFEST = 16L * 1024 * 1024
         private const val MAX_ENTRIES = 50_000
         private const val MIN_ROOM = 20L * 1024 * 1024
+        private const val VERSIONS_APART = 1_000
         private val MAX_BYTES = mapOf("webp" to 10L, "opus" to 4L, "mp4" to 200L).mapValues { (_, megabytes) -> megabytes * 1024 * 1024 }
         private val ID = Regex("[A-Za-z0-9]{1,40}")
         private val STICKER = Regex("""stickers/([A-Za-z0-9]{1,40})\.(webp|opus|mp4)""")

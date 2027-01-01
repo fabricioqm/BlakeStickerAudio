@@ -385,6 +385,8 @@ data class ExportSettings(
     val quality: Int = 80,
     /** Lower the quality (and then the frame rate) as needed to respect WhatsApp's file size. */
     val autoFit: Boolean = true,
+    /** To respect that size, give up sharpness rather than frames. */
+    val smooth: Boolean = false,
     /** Attach the project's audio as the sticker's official WhatsApp sound. */
     val includeSound: Boolean = true,
     val normalizeSound: Boolean = true,

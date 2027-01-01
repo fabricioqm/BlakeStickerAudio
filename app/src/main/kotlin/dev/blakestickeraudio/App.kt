@@ -9,6 +9,7 @@ import coil3.SingletonImageLoader
 import coil3.gif.AnimatedImageDecoder
 import coil3.request.crossfade
 import dev.blakestickeraudio.data.AppDatabase
+import dev.blakestickeraudio.data.AutomaticCopy
 import dev.blakestickeraudio.data.Backup
 import dev.blakestickeraudio.data.GalleryRepository
 import dev.blakestickeraudio.data.ProjectRepository
@@ -54,6 +55,7 @@ class Graph private constructor(context: Context) {
     val projects = ProjectRepository(context, database.projects(), settings, reader)
     val library = StickerLibrary(context, database.library(), MediaIntake(reader))
     val backup = Backup(context, library, projects)
+    val automaticCopy = AutomaticCopy(context, backup, library, projects, settings)
     val gallery = GalleryRepository(context)
     val whatsApp = WhatsApp(context)
     val factory = ProjectFactory(projects, settings)

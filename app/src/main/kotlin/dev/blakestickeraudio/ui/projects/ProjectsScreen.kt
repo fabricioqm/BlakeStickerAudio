@@ -56,6 +56,7 @@ import dev.blakestickeraudio.design.Panel
 import dev.blakestickeraudio.design.ProgressOverlay
 import dev.blakestickeraudio.design.RoundAction
 import dev.blakestickeraudio.design.Sheet
+import dev.blakestickeraudio.design.SoftButton
 import dev.blakestickeraudio.design.Studio
 import dev.blakestickeraudio.design.TextDialog
 import dev.blakestickeraudio.design.TopBar
@@ -81,6 +82,8 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onCreate: () -> Unit, onImport: (Ur
     var chosen by remember { mutableStateOf<ProjectSummary?>(null) }
     var dialog by remember { mutableStateOf<ProjectDialog?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
+    var cleaning by remember { mutableStateOf(false) }
+    val unfinished = projects.orEmpty().filter { it.stickerId == null }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onImport) }
 
     val save = rememberFileSaver(onMessage)
@@ -110,6 +113,12 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onCreate: () -> Unit, onImport: (Ur
                     Icons.Rounded.FolderCopy, "Nada a medias", "Lo que edites se guarda aquí solo, con sus originales, para seguir cuando quieras.", Modifier.padding(top = 48.dp),
                 ) { MainButton("Empezar un proyecto", onCreate, icon = Icons.Rounded.Add) }
                 else -> LazyColumn(contentPadding = PaddingValues(Studio.Edge, 4.dp, Studio.Edge, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (unfinished.isNotEmpty()) item(key = "unfinished") {
+                        Row(Modifier.fillMaxWidth().padding(start = 4.dp).animateItem(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${unfinished.size} sin terminar", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Studio.TextSoft)
+                            SoftButton(if (unfinished.size == 1) "Eliminarlo" else "Eliminarlos", { cleaning = true }, compact = true, danger = true)
+                        }
+                    }
                     items(projects!!, key = { it.id }) { project ->
                         ProjectRow(project, { onOpen(project.id) }, { chosen = project; dialog = ProjectDialog.MENU }, Modifier.animateItem())
                     }
@@ -119,6 +128,16 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onCreate: () -> Unit, onImport: (Ur
         busy?.let { ProgressOverlay(it, -1f, Modifier.fillMaxSize()) }
     }
 
+    if (cleaning) ConfirmDialog(
+        if (unfinished.size == 1) "¿Eliminar el que está sin terminar?" else "¿Eliminar los ${unfinished.size} sin terminar?",
+        "Son los que no tienen un sticker guardado, también si solo los exportaste como video. Tu galería, tus stickers y los demás proyectos no cambian.", "Eliminar",
+        { cleaning = false },
+        onConfirm = {
+            cleaning = false
+            val ids = unfinished.map { it.id }
+            run("Eliminando") { ids.forEach { graph.projects.delete(it) } }
+        },
+    )
     val project = chosen ?: return
     when (dialog) {
         ProjectDialog.MENU -> Sheet({ dialog = null }, project.name) {
@@ -151,7 +170,10 @@ fun ProjectRow(project: ProjectSummary, onOpen: () -> Unit, onMenu: (() -> Unit)
                     Text(if (project.animated) "Animado, ${shortTime(project.durationMs)}" else "Estático", style = MaterialTheme.typography.bodySmall, color = Studio.TextSoft)
                     if (project.hasAudio) Icon(Icons.Rounded.GraphicEq, "Con sonido", Modifier.size(15.dp), tint = Studio.Sound)
                 }
-                Text(friendlyDate(project.updatedAt), style = MaterialTheme.typography.bodySmall, color = Studio.TextFaint)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (project.stickerId == null) Text("Sin terminar", style = MaterialTheme.typography.bodySmall, color = Studio.Graphics)
+                    Text(friendlyDate(project.updatedAt), style = MaterialTheme.typography.bodySmall, color = Studio.TextFaint)
+                }
             }
             if (onMenu != null) RoundAction(Icons.Rounded.MoreVert, "Opciones de ${project.name}", onMenu)
         }

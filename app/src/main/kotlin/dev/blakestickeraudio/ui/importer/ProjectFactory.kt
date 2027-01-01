@@ -50,10 +50,15 @@ class ProjectFactory(private val projects: ProjectRepository, private val settin
      * @param mode null to decide it from the only file there is: still if it is a picture, and animated if it is a GIF
      * @param pack where the sticker will be saved, if it was started from one: it also takes its name
      * @param finished it already was a sticker: nothing of what the user has set for the new ones is added to it
+     * @param smooth to fit in WhatsApp, give up sharpness rather than frames. Null for what the settings say
      */
-    suspend fun create(mode: ProjectMode?, picks: List<Picked>, pack: Pack? = null, finished: Boolean = false, onProgress: (Float) -> Unit = {}): Added {
+    suspend fun create(
+        mode: ProjectMode?, picks: List<Picked>, pack: Pack? = null, finished: Boolean = false, smooth: Boolean? = null, onProgress: (Float) -> Unit = {},
+    ): Added {
         val new = projects.create(mode ?: ProjectMode.ANIMATED, pack?.name ?: AutomaticName.at(LocalDateTime.now())).copy(packId = pack?.id)
-        val empty = if (finished) new.copy(outline = new.outline.copy(enabled = false), export = new.export.copy(quality = FINISHED_QUALITY)) else new
+        // What becomes a sticker by itself does not go through the editor, where it could be left halfway.
+        if (mode != null) projects.started(new.id)
+        val empty = if (finished) new.copy(outline = new.outline.copy(enabled = false), export = new.export.copy(quality = FINISHED_QUALITY, smooth = true)) else new.copy(export = new.export.copy(smooth = smooth ?: new.export.smooth))
         try {
             var added = add(empty, picks, asLayer = false, onProgress)
             if (picks.isNotEmpty() && added.failures.size == picks.size) throw IllegalArgumentException(added.failures.first())
